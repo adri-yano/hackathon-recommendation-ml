@@ -1,0 +1,597 @@
+# Hackathon Recommendation System - Technical Architecture
+
+## Project Overview
+
+**Title:** Personalized Hackathon and Software Development Challenge Recommendation System
+
+**Purpose:** Develop a content-based filtering recommendation system using Machine Learning to match developers with relevant hackathon opportunities based on their technical skills, interests, experience level, and preferences.
+
+**Academic Context:** This is an educational ML assignment component for a larger final-year university project. The system demonstrates practical application of information retrieval, feature engineering, and similarity-based recommendation techniques.
+
+---
+
+## 1. System Architecture
+
+### High-Level Architecture
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│                        USER INTERFACES                           │
+├──────────────────────────────┬──────────────────────────────────┤
+│   Streamlit Web UI           │   FastAPI REST API               │
+│   - Interactive profile      │   - JSON endpoints               │
+│   - Real-time recommendations│   - Programmatic access          │
+│   - Explanation visualization│   - Integration ready            │
+└──────────────────┬───────────┴────────────┬─────────────────────┘
+                   │                        │
+                   └────────┬───────────────┘
+                            │
+                   ┌────────▼────────────────────────┐
+                   │   RECOMMENDATION ENGINE         │
+                   │   - Feature vectorization       │
+                   │   - Similarity computation      │
+                   │   - Ranking & explanation       │
+                   └────────┬────────────────────────┘
+                            │
+                   ┌────────▼────────────────────────┐
+                   │   DATA PREPROCESSING            │
+                   │   - Text cleaning               │
+                   │   - Feature extraction          │
+                   │   - TF-IDF transformation       │
+                   └────────┬────────────────────────┘
+                            │
+                   ┌────────▼────────────────────────┐
+                   │   DATA LAYER                    │
+                   │   - developers.csv              │
+                   │   - hackathons.csv              │
+                   └─────────────────────────────────┘
+```
+
+---
+
+## 2. Recommendation Algorithm Design
+
+### Algorithm Type: Content-Based Filtering
+
+**Why Content-Based?**
+- Does not require historical user interaction data
+- Works well for new users (no cold-start problem for existing opportunities)
+- Transparent and explainable recommendations
+- Suitable for educational demonstration
+- Directly maps user features to item features
+
+### Core Algorithm: TF-IDF + Cosine Similarity
+
+#### Step 1: Feature Representation
+
+**Developer Profile Features:**
+- `technical_skills`: List of programming languages, frameworks, tools (e.g., "Python, React, Docker")
+- `interests`: Domain interests (e.g., "AI, Web Development, Mobile Apps")
+- `experience_level`: Beginner, Intermediate, Advanced, Expert
+- `preferred_technologies`: Specific tech preferences (e.g., "TensorFlow, PostgreSQL")
+- `preferred_categories`: Hackathon types (e.g., "Healthcare, Education, FinTech")
+
+**Hackathon Features:**
+- `title`: Hackathon name
+- `description`: Detailed description of the event
+- `required_skills`: Expected technical skills
+- `categories`: Hackathon domains/themes
+- `technologies`: Recommended or required technologies
+- `difficulty_level`: Entry-level, Intermediate, Advanced, Professional
+- `eligibility`: Target audience (e.g., "University Students", "All Developers")
+
+#### Step 2: Text Preprocessing
+
+For both developers and hackathons, we combine relevant text features into a single document:
+
+**Developer Document:**
+```
+"technical_skills interests preferred_technologies preferred_categories experience_level"
+```
+
+**Hackathon Document:**
+```
+"required_skills categories technologies difficulty_level title description"
+```
+
+**Preprocessing Steps:**
+1. Convert to lowercase
+2. Remove special characters (keep alphanumeric and spaces)
+3. Remove extra whitespace
+4. Tokenization (handled by TF-IDF vectorizer)
+5. Stop word removal (optional - may keep domain-specific terms)
+
+#### Step 3: TF-IDF Vectorization
+
+**Term Frequency-Inverse Document Frequency (TF-IDF)** converts text into numerical vectors.
+
+**TF (Term Frequency):**
+```
+TF(t, d) = (Number of times term t appears in document d) / (Total terms in document d)
+```
+
+**IDF (Inverse Document Frequency):**
+```
+IDF(t) = log(Total number of documents / Number of documents containing term t)
+```
+
+**TF-IDF Score:**
+```
+TF-IDF(t, d) = TF(t, d) × IDF(t)
+```
+
+**Why TF-IDF?**
+- Emphasizes important, distinctive terms
+- Reduces weight of common terms (e.g., "developer", "event")
+- Creates sparse, efficient vectors
+- Well-suited for text-based feature matching
+
+**Vectorizer Configuration:**
+```python
+TfidfVectorizer(
+    max_features=500,        # Limit vocabulary size
+    ngram_range=(1, 2),      # Unigrams and bigrams
+    min_df=1,                # Minimum document frequency
+    max_df=0.8,              # Maximum document frequency (remove very common terms)
+    sublinear_tf=True        # Apply logarithmic scaling to term frequency
+)
+```
+
+#### Step 4: Cosine Similarity Computation
+
+**Cosine Similarity** measures the angle between two vectors in multi-dimensional space.
+
+**Formula:**
+```
+cosine_similarity(A, B) = (A · B) / (||A|| × ||B||)
+                       = Σ(A_i × B_i) / (√Σ(A_i²) × √Σ(B_i²))
+```
+
+**Range:** [-1, 1]
+- 1 = Perfect match (identical direction)
+- 0 = No similarity (orthogonal)
+- -1 = Opposite (rarely occurs with TF-IDF)
+
+**Interpretation in Our System:**
+- Similarity score ≈ 0.7-1.0: Highly relevant
+- Similarity score ≈ 0.4-0.7: Moderately relevant
+- Similarity score < 0.4: Low relevance
+
+**Important:** Similarity scores are NOT probabilities. They represent feature overlap and relevance, not the likelihood of being accepted or succeeding in a hackathon.
+
+#### Step 5: Ranking and Filtering
+
+**Filtering:**
+1. Remove expired hackathons (deadline < current date)
+2. Optionally filter by eligibility match
+3. Remove opportunities with similarity score below threshold (e.g., 0.1)
+
+**Ranking:**
+1. Sort by similarity score (descending)
+2. Return top K recommendations (default K=5)
+
+#### Step 6: Explanation Generation
+
+For each recommendation, extract:
+- **Matching skills:** Intersection of developer skills and required skills
+- **Matching interests:** Intersection of developer interests and hackathon categories
+- **Matching technologies:** Intersection of preferred and recommended technologies
+- **Experience alignment:** Compare developer experience level with difficulty level
+
+---
+
+## 3. Feature Engineering Strategy
+
+### Feature Weights (Configurable)
+
+Different features may have different importance. We can experiment with weighted combinations:
+
+**Default Configuration:**
+- Technical Skills: 40%
+- Interests/Categories: 30%
+- Technologies: 20%
+- Experience Level: 10%
+
+**Implementation Approach:**
+Instead of a single combined document, we can create separate TF-IDF vectors for each feature category and compute weighted similarity:
+
+```python
+similarity = (
+    w_skills × cosine_sim(dev_skills, hack_skills) +
+    w_interests × cosine_sim(dev_interests, hack_categories) +
+    w_tech × cosine_sim(dev_tech, hack_tech) +
+    w_exp × experience_similarity(dev_exp, hack_difficulty)
+)
+```
+
+This allows experimentation in the evaluation phase.
+
+### Handling Categorical Features
+
+**Experience Level Mapping:**
+- Beginner → 1
+- Intermediate → 2
+- Advanced → 3
+- Expert → 4
+
+**Difficulty Level Mapping:**
+- Entry-level → 1
+- Intermediate → 2
+- Advanced → 3
+- Professional → 4
+
+**Experience Similarity:**
+```python
+exp_similarity = 1 - (|dev_exp_level - hack_difficulty_level| / 3)
+```
+
+---
+
+## 4. Data Architecture
+
+### Developer Profile Schema
+
+| Field                    | Type   | Description                                      | Example                                    |
+|--------------------------|--------|--------------------------------------------------|--------------------------------------------|
+| developer_id             | int    | Unique identifier                                | 1                                          |
+| name                     | str    | Developer name                                   | "Abebe Kebede"                             |
+| technical_skills         | str    | Comma-separated skills                           | "Python, JavaScript, React, SQL"           |
+| interests                | str    | Comma-separated interests                        | "AI, Web Development, Healthcare"          |
+| experience_level         | str    | Skill proficiency                                | "Intermediate"                             |
+| preferred_technologies   | str    | Comma-separated technologies                     | "TensorFlow, Django, PostgreSQL"           |
+| preferred_categories     | str    | Comma-separated categories                       | "Healthcare, Education, Social Impact"     |
+
+### Hackathon Schema
+
+| Field              | Type   | Description                                      | Example                                           |
+|--------------------|--------|--------------------------------------------------|---------------------------------------------------|
+| hackathon_id       | int    | Unique identifier                                | 1                                                 |
+| title              | str    | Hackathon name                                   | "AI for Healthcare Challenge 2024"                |
+| description        | str    | Detailed description                             | "Build AI solutions for Ethiopian healthcare..."  |
+| required_skills    | str    | Comma-separated skills                           | "Python, Machine Learning, Data Analysis"         |
+| categories         | str    | Comma-separated categories                       | "Healthcare, AI, Social Impact"                   |
+| technologies       | str    | Comma-separated technologies                     | "Python, TensorFlow, Flask"                       |
+| difficulty_level   | str    | Difficulty                                       | "Intermediate"                                    |
+| eligibility        | str    | Target participants                              | "University Students, Professionals"              |
+| location           | str    | Physical or online                               | "Addis Ababa, Ethiopia"                           |
+| deadline           | str    | Registration deadline (YYYY-MM-DD)               | "2024-06-15"                                      |
+
+### Synthetic Data Generation Strategy
+
+**Diversity Requirements:**
+- 50-100 developer profiles
+- 30-50 hackathon opportunities
+- Mix of Ethiopian and international events
+- Various skill levels and domains
+- Realistic skill combinations
+- Varied deadlines (some expired for filtering demonstration)
+
+**Data Consistency:**
+- Use predefined skill pools (Python, Java, JavaScript, React, etc.)
+- Use predefined interest categories (AI, Web Dev, Mobile, Blockchain, etc.)
+- Ensure technology-skill alignment (e.g., TensorFlow with Python)
+- Match difficulty with appropriate skills
+
+**Reproducibility:**
+- Use fixed random seed (e.g., `random.seed(42)`, `np.random.seed(42)`)
+- Document generation logic in notebook
+- Mark all data as synthetic
+
+---
+
+## 5. System Components
+
+### Module: `src/preprocessing.py`
+
+**Responsibilities:**
+- Load CSV data
+- Clean and validate data
+- Handle missing values
+- Combine text features into documents
+- Provide data access utilities
+
+**Key Functions:**
+```python
+def load_developers(filepath: str) -> pd.DataFrame
+def load_hackathons(filepath: str) -> pd.DataFrame
+def preprocess_text(text: str) -> str
+def create_developer_document(profile: dict) -> str
+def create_hackathon_document(hackathon: dict) -> str
+def filter_active_hackathons(hackathons: pd.DataFrame) -> pd.DataFrame
+```
+
+### Module: `src/recommender.py`
+
+**Responsibilities:**
+- TF-IDF vectorization
+- Similarity computation
+- Ranking and recommendation generation
+- Explanation generation
+
+**Key Classes:**
+```python
+class HackathonRecommender:
+    def __init__(self, hackathons_df: pd.DataFrame, config: dict)
+    def fit(self)
+    def recommend(self, developer_profile: dict, top_k: int) -> List[dict]
+    def explain_recommendation(self, developer_profile: dict, hackathon: dict) -> dict
+    def get_similarity_scores(self, developer_profile: dict) -> np.ndarray
+```
+
+### Module: `src/evaluation.py`
+
+**Responsibilities:**
+- Evaluation metrics implementation
+- Baseline comparison
+- Experiment management
+- Results visualization
+
+**Key Functions:**
+```python
+def precision_at_k(recommended: List, relevant: List, k: int) -> float
+def recall_at_k(recommended: List, relevant: List, k: int) -> float
+def ndcg_at_k(recommended: List, relevance_scores: dict, k: int) -> float
+def evaluate_recommender(recommender, test_profiles, ground_truth) -> dict
+def compare_configurations(recommender, configs, test_profiles) -> pd.DataFrame
+```
+
+### Application: `app/streamlit_app.py`
+
+**Features:**
+- Developer profile selection/creation
+- Interactive skill/interest/technology selection
+- Real-time recommendation generation
+- Explanation visualization
+- Similarity score display
+- Configuration experimentation
+
+### Application: `app/api.py`
+
+**Endpoints:**
+```python
+GET  /health                    # Health check
+POST /recommendations           # Generate recommendations
+GET  /hackathons                # List all hackathons
+GET  /hackathons/{id}           # Get specific hackathon
+```
+
+**Request Schema:**
+```json
+{
+  "developer_profile": {
+    "technical_skills": "Python, React, Docker",
+    "interests": "AI, Web Development",
+    "experience_level": "Intermediate",
+    "preferred_technologies": "TensorFlow, Django",
+    "preferred_categories": "Healthcare, Education"
+  },
+  "top_k": 5
+}
+```
+
+**Response Schema:**
+```json
+{
+  "recommendations": [
+    {
+      "hackathon_id": 1,
+      "title": "AI for Healthcare Challenge",
+      "similarity_score": 0.78,
+      "matching_skills": ["Python", "Machine Learning"],
+      "matching_interests": ["AI", "Healthcare"],
+      "matching_technologies": ["TensorFlow"],
+      "experience_alignment": "Good match",
+      "deadline": "2024-06-15"
+    }
+  ]
+}
+```
+
+### Notebook: `notebooks/recommendation_exploration.ipynb`
+
+**Sections:**
+1. Data Loading and Overview
+2. Exploratory Data Analysis
+3. Data Visualization (skill distributions, category popularity)
+4. Text Preprocessing Demonstration
+5. TF-IDF Vectorization Explanation
+6. Similarity Computation Examples
+7. Recommendation Examples
+8. Feature Importance Analysis
+
+---
+
+## 6. Evaluation Methodology
+
+### Evaluation Challenge
+
+Since this is a synthetic dataset without real user interactions, we cannot measure true recommendation accuracy. Instead, we evaluate:
+
+1. **Algorithmic Correctness**: Does the system correctly compute similarities?
+2. **Relevance Assessment**: Manual review of recommendation quality
+3. **Relative Comparison**: Which configuration performs better?
+
+### Metrics
+
+#### Precision@K
+```
+Precision@K = (Number of relevant items in top K) / K
+```
+Measures the proportion of recommended items that are relevant.
+
+#### Recall@K
+```
+Recall@K = (Number of relevant items in top K) / (Total relevant items)
+```
+Measures the proportion of relevant items that were recommended.
+
+#### NDCG@K (Normalized Discounted Cumulative Gain)
+```
+DCG@K = Σ(rel_i / log2(i + 1))  for i = 1 to K
+NDCG@K = DCG@K / IDCG@K
+```
+Measures ranking quality, giving higher weight to relevant items at top positions.
+
+### Ground Truth Creation
+
+We'll manually create 5-10 test developer profiles with documented relevance judgments:
+
+**Example:**
+```
+Test Profile: Junior Python Developer interested in AI
+Relevant Hackathons: [AI for Healthcare, ML Challenge, Python Sprint]
+Relevance Scores: {1: 1.0, 5: 0.8, 12: 0.6, ...}
+```
+
+### Baseline Comparison
+
+**Random Baseline**: Randomly recommend K hackathons
+**Popularity Baseline**: Recommend most popular categories
+**Our System**: TF-IDF + Cosine Similarity
+
+### Experiments
+
+1. **Single Feature vs Combined**: Compare using only skills vs all features
+2. **Weight Sensitivity**: Test different feature weight configurations
+3. **Vocabulary Size**: Test different max_features in TF-IDF
+4. **N-gram Impact**: Compare unigrams vs unigrams+bigrams
+
+---
+
+## 7. Technology Stack Justification
+
+| Technology       | Purpose                                      | Why This Choice?                                                   |
+|------------------|----------------------------------------------|--------------------------------------------------------------------|
+| Python 3.14      | Core language                                | Standard for ML, extensive libraries, educational clarity          |
+| Pandas 3.1.2     | Data manipulation                            | Industry standard, intuitive DataFrame operations                  |
+| NumPy 2.5.5      | Numerical operations                         | Efficient array operations, foundation for ML libraries            |
+| Scikit-learn 1.9 | ML algorithms (TF-IDF, cosine similarity)    | Well-documented, educational focus, standard implementations       |
+| Matplotlib 3.11  | Plotting and visualization                   | Flexible, publication-quality plots                                |
+| Seaborn 0.13     | Statistical visualization                    | Beautiful defaults, high-level interface over Matplotlib           |
+| Jupyter          | Interactive exploration                      | Standard for data science education and experimentation            |
+| Streamlit        | Web UI                                       | Rapid prototyping, Python-native, no frontend expertise required   |
+| FastAPI          | REST API                                     | Modern, fast, automatic API documentation, type validation         |
+| Pytest           | Testing framework                            | Simple, powerful, widely adopted                                   |
+
+---
+
+## 8. Data Flow
+
+### Training/Fitting Phase
+```
+1. Load hackathons.csv
+2. Preprocess hackathon text features
+3. Create hackathon documents
+4. Fit TF-IDF vectorizer on hackathon documents
+5. Transform hackathons into TF-IDF vectors
+6. Store vectorizer and vectors in recommender
+```
+
+### Recommendation Phase
+```
+1. Receive developer profile
+2. Preprocess developer text features
+3. Create developer document
+4. Transform developer document using fitted TF-IDF vectorizer
+5. Compute cosine similarity with all hackathon vectors
+6. Filter by deadline (remove expired)
+7. Rank by similarity score
+8. Select top K
+9. Generate explanations
+10. Return recommendations
+```
+
+---
+
+## 9. Quality Assurance Strategy
+
+### Testing Layers
+
+1. **Unit Tests**: Individual functions (preprocessing, similarity computation)
+2. **Integration Tests**: End-to-end recommendation pipeline
+3. **Data Validation Tests**: Schema validation, missing values, data types
+4. **API Tests**: Endpoint functionality, error handling
+
+### Edge Cases to Handle
+
+- Empty developer profile (no skills provided)
+- Unknown skills (not in training vocabulary)
+- All hackathons expired
+- Developer experience much higher/lower than any hackathon
+- Special characters in text fields
+- Missing or null values in CSV
+
+---
+
+## 10. Implementation Phases
+
+### Phase 1: Data Foundation
+- Generate synthetic datasets
+- Validate data quality
+- Document data generation process
+
+### Phase 2: Core Algorithm
+- Implement preprocessing module
+- Implement recommendation engine
+- Verify similarity calculations
+
+### Phase 3: Evaluation
+- Create test profiles with ground truth
+- Implement evaluation metrics
+- Run experiments comparing configurations
+
+### Phase 4: User Interfaces
+- Build Streamlit interactive UI
+- Build FastAPI service
+- Ensure both use same engine
+
+### Phase 5: Testing & Documentation
+- Write comprehensive tests
+- Create user documentation
+- Document API usage
+- Write README
+
+---
+
+## 11. Success Criteria
+
+### Functional Requirements
+✅ System accepts developer profile and returns ranked recommendations  
+✅ Recommendations include similarity scores and explanations  
+✅ Expired hackathons are filtered out  
+✅ System handles incomplete profiles gracefully  
+✅ Both UI and API work correctly  
+
+### Technical Requirements
+✅ TF-IDF vectorization correctly implemented  
+✅ Cosine similarity computed accurately  
+✅ Evaluation metrics produce meaningful results  
+✅ All tests pass  
+✅ Code is readable and well-documented  
+
+### Educational Requirements
+✅ Algorithm is transparent and explainable  
+✅ Documentation explains ML concepts clearly  
+✅ Experiments demonstrate algorithm behavior  
+✅ System suitable for academic presentation  
+
+---
+
+## 12. Future Extensions (Out of Scope for Assignment)
+
+- Collaborative filtering using user interaction history
+- Hybrid recommendation (content + collaborative)
+- Real-time learning from user feedback
+- Integration with actual hackathon platform backend
+- User authentication and profile persistence
+- Team formation recommendations
+- Skill gap analysis and learning recommendations
+
+---
+
+## Document Version
+- **Version:** 1.0
+- **Date:** December 2026
+- **Author:** Software Engineering Student, ML Assignment
+- **Status:** Architecture Approved, Ready for Implementation
+

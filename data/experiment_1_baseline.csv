@@ -1,0 +1,7 @@
+k,config,precision_at_k,recall_at_k,ndcg_at_k,avg_precision
+3,TF-IDF System,0.9445,0.4484,0.858,0.7284
+5,TF-IDF System,0.7667,0.5833,0.8043,0.7284
+10,TF-IDF System,0.5167,0.7797,0.8234,0.7284
+3,Random Baseline,0.1603,0.0724,0.1308,0.1896
+5,Random Baseline,0.1598,0.1205,0.144,0.1916
+10,Random Baseline,0.1566,0.2368,0.1912,0.1905

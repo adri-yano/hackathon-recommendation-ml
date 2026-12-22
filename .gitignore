@@ -1,0 +1,65 @@
+# ============================================================
+# Hackathon Recommendation System - .gitignore
+# ============================================================
+
+# --- Python Virtual Environment ---
+venv/
+env/
+.env/
+.venv/
+ENV/
+
+# --- Python Cache ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyo
+*.pyd
+.Python
+
+# --- Distribution / Packaging ---
+build/
+dist/
+*.egg-info/
+*.egg
+.eggs/
+
+# --- Testing & Coverage ---
+.pytest_cache/
+.coverage
+htmlcov/
+.tox/
+*.cover
+
+# --- Jupyter Notebook Checkpoints ---
+.ipynb_checkpoints/
+*.ipynb~
+
+# --- Streamlit Secrets ---
+.streamlit/secrets.toml
+
+# --- IDE and Editor Files ---
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# --- OS Files ---
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# --- Model Artifacts ---
+# Uncomment if you want to exclude saved model files
+# models/
+# *.pkl
+# *.joblib
+
+# --- Log Files ---
+*.log
+logs/
+
+# --- Temporary Files ---
+*.tmp
+*.temp
