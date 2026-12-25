@@ -31,9 +31,7 @@ from src.recommender   import (
 from src.preprocessing import filter_active_hackathons
 
 
-# ---------------------------------------------------------------------------
 # Recommender initialisation and fitting
-# ---------------------------------------------------------------------------
 
 class TestRecommenderFit:
 
@@ -80,9 +78,7 @@ class TestRecommenderFit:
         assert len(rec.hackathons) == 3   # 1 expired filtered out
 
 
-# ---------------------------------------------------------------------------
 # TF-IDF Vectorisation
-# ---------------------------------------------------------------------------
 
 class TestTfidfVectorisation:
 
@@ -133,9 +129,7 @@ class TestTfidfVectorisation:
             recommender.get_top_terms_for_hackathon(9999)
 
 
-# ---------------------------------------------------------------------------
 # Cosine Similarity
-# ---------------------------------------------------------------------------
 
 class TestCosineSimilarity:
 
@@ -198,9 +192,7 @@ class TestCosineSimilarity:
         assert (df["combined_score"] >= 0).all()
 
 
-# ---------------------------------------------------------------------------
 # Recommendation Output
-# ---------------------------------------------------------------------------
 
 class TestRecommendOutput:
 
@@ -265,9 +257,7 @@ class TestRecommendOutput:
         assert len(result["description"]) > 0
 
 
-# ---------------------------------------------------------------------------
 # Edge Cases
-# ---------------------------------------------------------------------------
 
 class TestEdgeCases:
 
@@ -308,9 +298,7 @@ class TestEdgeCases:
         assert isinstance(results, list)
 
 
-# ---------------------------------------------------------------------------
 # Personalisation
-# ---------------------------------------------------------------------------
 
 class TestPersonalisation:
 
@@ -357,9 +345,7 @@ class TestPersonalisation:
         )
 
 
-# ---------------------------------------------------------------------------
 # Configuration
-# ---------------------------------------------------------------------------
 
 class TestConfiguration:
 

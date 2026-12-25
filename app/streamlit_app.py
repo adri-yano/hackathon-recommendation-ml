@@ -774,9 +774,7 @@ def main():
         "📖 About the System",
     ])
 
-    # ════════════════════════════════════════════════════════════════════════
     # TAB 1 — RECOMMENDATIONS
-    # ════════════════════════════════════════════════════════════════════════
     with tab_recommend:
 
         # Profile input mode
@@ -843,15 +841,11 @@ def main():
                 if st.button("Compare →"):
                     render_comparison(rec, profile, profile_b, cfg["top_k"])
 
-    # ════════════════════════════════════════════════════════════════════════
     # TAB 2 — EXPLORE DATASET
-    # ════════════════════════════════════════════════════════════════════════
     with tab_explore:
         render_eda(developers, hackathons)
 
-    # ════════════════════════════════════════════════════════════════════════
     # TAB 3 — ABOUT
-    # ════════════════════════════════════════════════════════════════════════
     with tab_about:
         st.markdown("""
 ## About This System

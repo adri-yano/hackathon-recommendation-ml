@@ -40,9 +40,7 @@ from src.preprocessing import (
 )
 
 
-# ---------------------------------------------------------------------------
 # Data Loading
-# ---------------------------------------------------------------------------
 
 class TestDataLoading:
 
@@ -112,9 +110,7 @@ class TestDataLoading:
             load_hackathons("/nonexistent/path/hackathons.csv")
 
 
-# ---------------------------------------------------------------------------
 # Text Cleaning
-# ---------------------------------------------------------------------------
 
 class TestCleanText:
 
@@ -177,9 +173,7 @@ class TestCleanText:
         assert isinstance(result, str)
 
 
-# ---------------------------------------------------------------------------
 # Document Construction
-# ---------------------------------------------------------------------------
 
 class TestDocumentConstruction:
 
@@ -248,9 +242,7 @@ class TestDocumentConstruction:
         assert all(isinstance(d, str) for d in docs)
 
 
-# ---------------------------------------------------------------------------
 # Expiry Filtering
-# ---------------------------------------------------------------------------
 
 class TestFilterActiveHackathons:
 
@@ -295,9 +287,7 @@ class TestFilterActiveHackathons:
         assert len(active_hackathons) > 0
 
 
-# ---------------------------------------------------------------------------
 # Level Encoding and Experience Similarity
-# ---------------------------------------------------------------------------
 
 class TestLevelEncoding:
 
@@ -369,9 +359,7 @@ class TestLevelEncoding:
                 assert 0.0 <= s <= 1.0, f"Out of range: {dl} vs {hl} → {s}"
 
 
-# ---------------------------------------------------------------------------
 # Utility Functions
-# ---------------------------------------------------------------------------
 
 class TestUtilities:
 

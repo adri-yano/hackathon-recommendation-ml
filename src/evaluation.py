@@ -1,35 +1,12 @@
 """
-evaluation.py
-=============
-Evaluation metrics and experiment framework for the
-Hackathon Recommendation System.
+evaluation.py — Evaluation metrics and experiment framework.
 
-Metrics Implemented
--------------------
-- Precision@K  : fraction of top-K results that are relevant
-- Recall@K     : fraction of all relevant items captured in top-K
-- NDCG@K       : ranking quality — penalises relevant items ranked low
-- Mean metrics : averaged across multiple test profiles
-
-Ground Truth
-------------
-Relevance judgments were created MANUALLY by examining each test
-developer profile and each hackathon record side by side.  A hackathon
-is marked relevant (score 1 or 2) when it genuinely matches the
-developer's skills, interests, technologies and experience level.
-
-This is the standard approach in information retrieval research when
-no historical interaction data exists.  Results reflect real algorithmic
-quality, not fabricated numbers.
-
-Experiments
------------
-The module runs four experiments comparing how different configuration
-choices affect recommendation quality:
-  1. Baseline (random ranking) vs our system
-  2. Single-feature vs combined features
-  3. Feature weight sensitivity
-  4. TF-IDF vocabulary size effect
+Metric approach: judged-subset evaluation.
+Only hackathon IDs that appear in the relevance dictionary are used
+when computing Precision, Recall, NDCG, and AP.  Unjudged items
+(IDs absent from the relevance dict) are excluded entirely rather
+than treated as irrelevant.  This avoids penalising the system for
+retrieving unlabelled items that may in fact be relevant.
 """
 
 import os
@@ -51,23 +28,7 @@ random.seed(42)
 np.random.seed(42)
 
 
-# ---------------------------------------------------------------------------
-# Ground-Truth Relevance Judgments
-# ---------------------------------------------------------------------------
-# Format: each entry has a developer profile and a dict mapping
-# hackathon_id → relevance score.
-#
-# Relevance scale:
-#   2 = Highly relevant (strong skill + interest + level match)
-#   1 = Somewhat relevant (partial match, e.g. right domain but different level)
-#   0 = Not relevant
-#
-# Judgments were made by reading both the developer profile and the
-# hackathon record and deciding whether a reasonable recruiter/organiser
-# would consider it a good match.
-
 GROUND_TRUTH = [
-    # ── Test Profile 1: Python ML Developer, Intermediate ─────────────────
     {
         "profile_id": "TP1",
         "description": "Intermediate Python/ML developer focused on AI and healthcare",
@@ -79,24 +40,19 @@ GROUND_TRUTH = [
             "preferred_categories":    "AI/ML, HealthTech, Social Impact",
         },
         "relevance": {
-            # Highly relevant: direct skill + category match + right level
-            1:  2,   # AI for Healthcare Ethiopia Challenge
-            16: 2,   # Global AI for Good Hackathon
-            13: 2,   # NLP Challenge: African Languages
-            # Relevant: good skill match, slightly different focus
-            10: 1,   # Africa AI Challenge (Advanced — one level up)
-            22: 1,   # Data Science Bowl
-            41: 1,   # Pan-African HealthTech Challenge
-            33: 1,   # Healthcare AI and Data Hackathon (Advanced)
-            35: 1,   # Machine Learning Olympics (Advanced)
-            # Not relevant: entirely different domain
-            17: 0,   # Web3 Buildathon
-            24: 0,   # React Global Summit
-            7:  0,   # Cybersecurity CTF
+            1:  2,
+            16: 2,
+            13: 2,
+            10: 1,
+            22: 1,
+            41: 1,
+            33: 1,
+            35: 1,
+            17: 0,
+            24: 0,
+            7:  0,
         },
     },
-
-    # ── Test Profile 2: Full-Stack JavaScript Developer, Advanced ──────────
     {
         "profile_id": "TP2",
         "description": "Advanced JS/React full-stack developer, web and fintech",
@@ -108,23 +64,18 @@ GROUND_TRUTH = [
             "preferred_categories":    "Web Development, FinTech, E-Commerce",
         },
         "relevance": {
-            # Highly relevant
-            3:  2,   # Ethiopian FinTech Hackathon
-            26: 2,   # Full-Stack Web Development Hackathon
-            30: 2,   # E-Commerce Tech Hackathon
-            24: 2,   # React Global Summit Hackathon
-            45: 2,   # TypeScript and Node.js Challenge
-            36: 2,   # API Design and Integration Hackathon
-            # Somewhat relevant
-            18: 1,   # Healthcare Innovation Sprint (uses React/Django)
-            # Not relevant
-            11: 0,   # African Blockchain Summit
-            10: 0,   # Africa AI Challenge
-            7:  0,   # Cybersecurity CTF
+            3:  2,
+            26: 2,
+            30: 2,
+            24: 2,
+            45: 2,
+            36: 2,
+            18: 1,
+            11: 0,
+            10: 0,
+            7:  0,
         },
     },
-
-    # ── Test Profile 3: Blockchain Developer, Advanced ────────────────────
     {
         "profile_id": "TP3",
         "description": "Advanced blockchain/Web3 developer",
@@ -136,20 +87,15 @@ GROUND_TRUTH = [
             "preferred_categories":    "Blockchain, FinTech",
         },
         "relevance": {
-            # Highly relevant
-            17: 2,   # Web3 Buildathon
-            11: 2,   # African Blockchain Summit Hackathon
-            # Somewhat relevant
-            3:  1,   # Ethiopian FinTech Hackathon (fintech but no blockchain)
-            19: 1,   # Open Source Contribution Marathon
-            # Not relevant
-            1:  0,   # AI for Healthcare Ethiopia
-            10: 0,   # Africa AI Challenge
-            7:  0,   # Cybersecurity CTF
+            17: 2,
+            11: 2,
+            3:  1,
+            19: 1,
+            1:  0,
+            10: 0,
+            7:  0,
         },
     },
-
-    # ── Test Profile 4: Mobile Developer, Beginner ────────────────────────
     {
         "profile_id": "TP4",
         "description": "Beginner Flutter/mobile developer",
@@ -161,24 +107,19 @@ GROUND_TRUTH = [
             "preferred_categories":    "Mobile Development, EdTech, Social Impact",
         },
         "relevance": {
-            # Highly relevant
-            4:  2,   # EdTech for Ethiopia Build Challenge (Entry-level)
-            5:  2,   # Addis Startup Weekend (Entry-level)
-            28: 2,   # Student Developer Cup (Entry-level)
-            21: 2,   # Mobile App Hackathon
-            15: 2,   # Flutter Africa Hackathon
-            # Somewhat relevant
-            9:  1,   # Dire Dawa Innovation Challenge (Entry-level)
-            41: 1,   # Pan-African HealthTech (mobile needed)
-            40: 1,   # Addis Ababa University Hackathon (Entry-level)
-            # Not relevant
-            20: 0,   # Cloud Architecture Challenge (Professional)
-            29: 0,   # DevOps and Cloud (Professional)
-            35: 0,   # Machine Learning Olympics (Advanced)
+            4:  2,
+            5:  2,
+            28: 2,
+            21: 2,
+            15: 2,
+            9:  1,
+            41: 1,
+            40: 1,
+            20: 0,
+            29: 0,
+            35: 0,
         },
     },
-
-    # ── Test Profile 5: DevOps/Cloud Engineer, Expert ─────────────────────
     {
         "profile_id": "TP5",
         "description": "Expert DevOps and cloud infrastructure engineer",
@@ -190,22 +131,17 @@ GROUND_TRUTH = [
             "preferred_categories":    "Cloud Computing, Cybersecurity",
         },
         "relevance": {
-            # Highly relevant
-            20: 2,   # Cloud Architecture Challenge (Professional)
-            29: 2,   # DevOps and Cloud Innovation Hackathon (Professional)
-            39: 2,   # Microservices Architecture Challenge (Professional)
-            # Somewhat relevant
-            34: 1,   # Backend Engineering Challenge (Advanced, uses Docker)
-            7:  1,   # Cybersecurity CTF (Python + Linux)
-            25: 1,   # Cybersecurity Hackathon: Defend and Secure
-            # Not relevant
-            4:  0,   # EdTech for Ethiopia (Entry-level, mobile)
-            15: 0,   # Flutter Africa Hackathon
-            1:  0,   # AI for Healthcare Ethiopia
+            20: 2,
+            29: 2,
+            39: 2,
+            34: 1,
+            7:  1,
+            25: 1,
+            4:  0,
+            15: 0,
+            1:  0,
         },
     },
-
-    # ── Test Profile 6: Data Scientist, Intermediate ──────────────────────
     {
         "profile_id": "TP6",
         "description": "Intermediate data scientist with Python and visualisation skills",
@@ -217,64 +153,77 @@ GROUND_TRUTH = [
             "preferred_categories":    "Data Science, Social Impact, GreenTech",
         },
         "relevance": {
-            # Highly relevant
-            22: 2,   # Data Science Bowl
-            14: 2,   # Africa Open Data Hackathon
-            46: 2,   # Addis Ababa Climate Tech Hackathon
-            # Somewhat relevant
-            16: 1,   # Global AI for Good (ML focus, overlapping)
-            8:  1,   # GreenTech Addis Challenge (expired — check handled)
-            35: 1,   # Machine Learning Olympics
-            42: 1,   # Data Engineering Hackathon
-            # Not relevant
-            17: 0,   # Web3 Buildathon
-            11: 0,   # African Blockchain Summit
-            7:  0,   # Cybersecurity CTF
+            22: 2,
+            14: 2,
+            46: 2,
+            16: 1,
+            8:  1,
+            35: 1,
+            42: 1,
+            17: 0,
+            11: 0,
+            7:  0,
         },
     },
 ]
 
 
-# ---------------------------------------------------------------------------
-# Metric Functions
-# ---------------------------------------------------------------------------
+def filter_to_judged(ranked_ids: List[int], relevance: Dict[int, int]) -> List[int]:
+    """
+    Return only the IDs from ranked_ids that appear in the relevance dict.
+
+    Unjudged items (IDs absent from relevance) are excluded so they do
+    not count as false positives or false negatives in any metric.
+
+    Parameters
+    ----------
+    ranked_ids : list of int
+        Full ranked list of hackathon IDs.
+    relevance : dict
+        Maps hackathon_id -> relevance score.
+
+    Returns
+    -------
+    list of int
+        Ranked list restricted to judged IDs, preserving original order.
+    """
+    judged_set = set(relevance.keys())
+    return [hid for hid in ranked_ids if hid in judged_set]
+
 
 def precision_at_k(recommended_ids: List[int], relevance: Dict[int, int], k: int) -> float:
     """
-    Precision@K = (relevant items in top-K) / K
+    Precision@K on the judged subset.
 
-    Measures what fraction of the K recommended items are relevant.
-    An item is "relevant" if its relevance score > 0.
+    Only items present in the relevance dict are considered.
+    Unjudged items are excluded before applying the K cutoff.
 
     Parameters
     ----------
     recommended_ids : list of int
-        Hackathon IDs in ranked order (position 0 = rank 1).
+        Full ranked list (may contain unjudged items).
     relevance : dict
-        Maps hackathon_id → relevance score (0, 1, or 2).
-        Items not in the dict are treated as relevance=0.
+        Maps hackathon_id -> relevance score (0, 1, or 2).
     k : int
-        Cut-off rank.
+        Cutoff rank applied to the judged-only list.
 
     Returns
     -------
     float in [0.0, 1.0]
-
-    Example
-    -------
-    >>> precision_at_k([1, 5, 3, 7, 2], {1: 2, 3: 1, 9: 2}, k=3)
-    0.667  # items 1 and 3 are relevant out of top-3
     """
-    top_k = recommended_ids[:k]
-    hits  = sum(1 for item_id in top_k if relevance.get(item_id, 0) > 0)
-    return hits / k if k > 0 else 0.0
+    judged = filter_to_judged(recommended_ids, relevance)
+    top_k  = judged[:k]
+    if k == 0 or len(top_k) == 0:
+        return 0.0
+    hits = sum(1 for hid in top_k if relevance.get(hid, 0) > 0)
+    return hits / k
 
 
 def recall_at_k(recommended_ids: List[int], relevance: Dict[int, int], k: int) -> float:
     """
-    Recall@K = (relevant items in top-K) / (total relevant items)
+    Recall@K on the judged subset.
 
-    Measures what fraction of ALL relevant items appear in the top-K.
+    Only items present in the relevance dict are considered.
 
     Parameters
     ----------
@@ -285,54 +234,47 @@ def recall_at_k(recommended_ids: List[int], relevance: Dict[int, int], k: int) -
     Returns
     -------
     float in [0.0, 1.0]
-
-    Example
-    -------
-    >>> recall_at_k([1, 5, 3, 7, 2], {1: 2, 3: 1, 9: 2}, k=3)
-    0.667  # 2 of 3 total relevant items found in top-3
     """
     total_relevant = sum(1 for v in relevance.values() if v > 0)
     if total_relevant == 0:
         return 0.0
-    top_k = recommended_ids[:k]
-    hits  = sum(1 for item_id in top_k if relevance.get(item_id, 0) > 0)
+    judged = filter_to_judged(recommended_ids, relevance)
+    top_k  = judged[:k]
+    hits   = sum(1 for hid in top_k if relevance.get(hid, 0) > 0)
     return hits / total_relevant
 
 
 def dcg_at_k(recommended_ids: List[int], relevance: Dict[int, int], k: int) -> float:
     """
-    DCG@K (Discounted Cumulative Gain).
-
-    Rewards finding highly relevant items AND rewards finding them early
-    (higher ranks get more credit than lower ranks).
+    DCG@K on the judged subset.
 
     Formula: DCG@K = sum_{i=1}^{K} rel_i / log2(i + 1)
 
-    where rel_i is the relevance score of the item at rank i.
-    The log2(i+1) discount penalises relevant items found late.
+    Only judged items contribute; unjudged items are removed before
+    applying rank positions and the K cutoff.
 
     Parameters
     ----------
     recommended_ids : list of int
-    relevance : dict  (scores are typically 0, 1, or 2)
+    relevance : dict
     k : int
 
     Returns
     -------
     float >= 0.0
     """
+    judged = filter_to_judged(recommended_ids, relevance)
     dcg = 0.0
-    for rank, item_id in enumerate(recommended_ids[:k], start=1):
-        rel = relevance.get(item_id, 0)
-        # log2(rank+1): rank 1 → log2(2)=1.0, rank 2 → 0.63, rank 5 → 0.39
+    for rank, hid in enumerate(judged[:k], start=1):
+        rel  = relevance.get(hid, 0)
         dcg += rel / np.log2(rank + 1)
     return dcg
 
 
 def ideal_dcg_at_k(relevance: Dict[int, int], k: int) -> float:
     """
-    IDCG@K (Ideal DCG) — the best possible DCG if all relevant items
-    appeared at the top of the ranking, ordered by relevance score.
+    IDCG@K — best possible DCG if all judged items were returned in
+    perfect relevance order.
 
     Parameters
     ----------
@@ -343,7 +285,6 @@ def ideal_dcg_at_k(relevance: Dict[int, int], k: int) -> float:
     -------
     float >= 0.0
     """
-    # Sort available relevance scores descending to get ideal ordering
     ideal_scores = sorted(relevance.values(), reverse=True)[:k]
     idcg = 0.0
     for rank, rel in enumerate(ideal_scores, start=1):
@@ -353,21 +294,11 @@ def ideal_dcg_at_k(relevance: Dict[int, int], k: int) -> float:
 
 def ndcg_at_k(recommended_ids: List[int], relevance: Dict[int, int], k: int) -> float:
     """
-    NDCG@K (Normalised Discounted Cumulative Gain).
+    NDCG@K on the judged subset.
 
-    Normalises DCG by the ideal (best possible) DCG, so the result is
-    always in [0.0, 1.0].  A score of 1.0 means the system returned
-    all the right items in the right order.
-
-    Formula: NDCG@K = DCG@K / IDCG@K
-
-    Why NDCG?
-    ---------
-    Unlike Precision/Recall which treat all relevant items equally,
-    NDCG rewards the system for:
-      1. Finding highly relevant items (score 2 > score 1)
-      2. Finding them early (rank 1 > rank 5)
-    This makes it the most informative single metric for ranking systems.
+    Normalises DCG by IDCG so the result is in [0.0, 1.0].
+    Only judged items are used; unjudged items are excluded before
+    computing rank positions.
 
     Parameters
     ----------
@@ -379,21 +310,21 @@ def ndcg_at_k(recommended_ids: List[int], relevance: Dict[int, int], k: int) -> 
     -------
     float in [0.0, 1.0]
     """
-    dcg  = dcg_at_k(recommended_ids,       relevance, k)
+    dcg  = dcg_at_k(recommended_ids, relevance, k)
     idcg = ideal_dcg_at_k(relevance, k)
     return dcg / idcg if idcg > 0 else 0.0
 
 
 def average_precision(recommended_ids: List[int], relevance: Dict[int, int]) -> float:
     """
-    Average Precision (AP) — area under the Precision-Recall curve.
+    Average Precision on the judged subset.
 
-    Computes precision at each rank position where a relevant item is found,
-    then averages those values.  High AP means relevant items appear early.
+    Computes precision at each rank (within the judged list) where a
+    relevant item appears, then averages.
 
     Parameters
     ----------
-    recommended_ids : list of int  (full ranking, not just top-K)
+    recommended_ids : list of int
     relevance : dict
 
     Returns
@@ -404,18 +335,15 @@ def average_precision(recommended_ids: List[int], relevance: Dict[int, int]) -> 
     if total_relevant == 0:
         return 0.0
 
+    judged     = filter_to_judged(recommended_ids, relevance)
     hits       = 0
     sum_prec   = 0.0
-    for rank, item_id in enumerate(recommended_ids, start=1):
-        if relevance.get(item_id, 0) > 0:
+    for rank, hid in enumerate(judged, start=1):
+        if relevance.get(hid, 0) > 0:
             hits     += 1
             sum_prec += hits / rank
     return sum_prec / total_relevant
 
-
-# ---------------------------------------------------------------------------
-# Evaluation Runner
-# ---------------------------------------------------------------------------
 
 def evaluate_recommender(
     recommender: HackathonRecommender,
@@ -423,21 +351,20 @@ def evaluate_recommender(
     k_values: List[int] = None,
 ) -> pd.DataFrame:
     """
-    Evaluate a fitted recommender against all ground-truth test profiles.
+    Evaluate a fitted recommender against ground-truth test profiles.
 
-    For each profile, generates full recommendations (top-33 or all active),
-    then computes metrics at each K.
+    Uses judged-subset evaluation: only hackathon IDs present in each
+    profile's relevance dict contribute to the metric computations.
 
     Parameters
     ----------
     recommender  : fitted HackathonRecommender
     ground_truth : list of dicts (from GROUND_TRUTH constant)
-    k_values     : list of K cut-offs to evaluate at (default [3, 5, 10])
+    k_values     : list of K cutoffs (default [3, 5, 10])
 
     Returns
     -------
-    pd.DataFrame with one row per (profile, k) combination,
-    plus a summary section of mean metrics.
+    pd.DataFrame with one row per (profile, k) combination.
     """
     if k_values is None:
         k_values = [3, 5, 10]
@@ -448,16 +375,14 @@ def evaluate_recommender(
         relevance = entry["relevance"]
         pid       = entry["profile_id"]
 
-        # Get a full ranking (all active hackathons, not just top-5)
-        # so Recall@10 has access to rank positions 6-10 as well.
-        score_df = recommender.get_similarity_scores(profile)
+        score_df   = recommender.get_similarity_scores(profile)
         ranked_ids = score_df["hackathon_id"].tolist()
 
         for k in k_values:
             rows.append({
-                "profile_id":   pid,
-                "description":  entry["description"],
-                "k":            k,
+                "profile_id":     pid,
+                "description":    entry["description"],
+                "k":              k,
                 "precision_at_k": round(precision_at_k(ranked_ids, relevance, k), 4),
                 "recall_at_k":    round(recall_at_k(ranked_ids,    relevance, k), 4),
                 "ndcg_at_k":      round(ndcg_at_k(ranked_ids,      relevance, k), 4),
@@ -474,16 +399,16 @@ def random_baseline(
     n_trials:      int = 100,
 ) -> pd.DataFrame:
     """
-    Random baseline: shuffle hackathon IDs randomly and measure metrics.
+    Random baseline using judged-subset evaluation.
 
-    Averaged over n_trials to reduce variance.  Any recommender that
-    consistently beats this baseline provides real value over chance.
+    For each profile, only the judged hackathon IDs are shuffled, so
+    the baseline is evaluated on the same judged subset as the system.
 
     Parameters
     ----------
     hackathon_ids : list of int  (IDs of all active hackathons)
     ground_truth  : list of dicts
-    k_values      : list of K cut-offs
+    k_values      : list of K cutoffs
     n_trials      : number of random shuffles to average over
 
     Returns
@@ -498,6 +423,8 @@ def random_baseline(
         relevance = entry["relevance"]
         pid       = entry["profile_id"]
 
+        judged_ids = list(relevance.keys())
+
         for k in k_values:
             prec_scores = []
             rec_scores  = []
@@ -505,7 +432,7 @@ def random_baseline(
             ap_scores   = []
 
             for _ in range(n_trials):
-                shuffled = hackathon_ids.copy()
+                shuffled = judged_ids.copy()
                 random.shuffle(shuffled)
                 prec_scores.append(precision_at_k(shuffled, relevance, k))
                 rec_scores.append( recall_at_k(   shuffled, relevance, k))
@@ -531,8 +458,8 @@ def summarise(results_df: pd.DataFrame, label: str = "") -> pd.DataFrame:
 
     Parameters
     ----------
-    results_df : pd.DataFrame  (output of evaluate_recommender)
-    label      : str           (config name, printed in output)
+    results_df : pd.DataFrame
+    label      : str
 
     Returns
     -------
@@ -549,10 +476,6 @@ def summarise(results_df: pd.DataFrame, label: str = "") -> pd.DataFrame:
     return summary
 
 
-# ---------------------------------------------------------------------------
-# Experiments
-# ---------------------------------------------------------------------------
-
 def run_all_experiments(output_dir: Optional[str] = None) -> dict:
     """
     Run all four experiments and return a dict of result DataFrames.
@@ -567,11 +490,10 @@ def run_all_experiments(output_dir: Optional[str] = None) -> dict:
     Parameters
     ----------
     output_dir : str, optional
-        Directory to save CSV result files.  Defaults to data/.
 
     Returns
     -------
-    dict mapping experiment name → pd.DataFrame of results
+    dict mapping experiment name -> pd.DataFrame
     """
     if output_dir is None:
         output_dir = os.path.join(_ROOT, "data")
@@ -583,15 +505,9 @@ def run_all_experiments(output_dir: Optional[str] = None) -> dict:
     print("Running Evaluation Experiments")
     print("=" * 65)
 
-    # ── Build default recommender once ───────────────────────────────────
     rec_default = build_recommender()
     hack_ids    = rec_default.hackathons["hackathon_id"].tolist()
 
-    # ════════════════════════════════════════════════════════════════════
-    # EXPERIMENT 1: Baseline Comparison
-    # Compare our TF-IDF system against random recommendations.
-    # This tells us whether the algorithm adds value over chance.
-    # ════════════════════════════════════════════════════════════════════
     print("\n── Experiment 1: Baseline Comparison ──")
 
     system_results = evaluate_recommender(rec_default, GROUND_TRUTH, k_values)
@@ -612,12 +528,6 @@ def run_all_experiments(output_dir: Optional[str] = None) -> dict:
     print("\n  Random Baseline:")
     print(random_summary[["precision_at_k", "recall_at_k", "ndcg_at_k"]].to_string())
 
-    # ════════════════════════════════════════════════════════════════════
-    # EXPERIMENT 2: Single Feature vs All Features
-    # Shows the contribution of each feature category to recommendation
-    # quality.  If skills alone work as well as the full combination,
-    # the other features are not helping.
-    # ════════════════════════════════════════════════════════════════════
     print("\n── Experiment 2: Single Feature vs Combined ──")
 
     feature_configs = {
@@ -650,7 +560,6 @@ def run_all_experiments(output_dir: Optional[str] = None) -> dict:
         df  = evaluate_recommender(rec, GROUND_TRUTH, k_values)
         s   = summarise(df, cfg_name)
         e2_rows.append(s.assign(config=cfg_name).reset_index())
-        # Print summary at k=5
         k5 = df[df["k"] == 5]
         mean_p  = k5["precision_at_k"].mean()
         mean_r  = k5["recall_at_k"].mean()
@@ -659,11 +568,6 @@ def run_all_experiments(output_dir: Optional[str] = None) -> dict:
 
     all_results["experiment_2_features"] = pd.concat(e2_rows, ignore_index=True)
 
-    # ════════════════════════════════════════════════════════════════════
-    # EXPERIMENT 3: Feature Weight Sensitivity
-    # Tests different text_weight / experience_weight splits to find the
-    # best balance between content matching and difficulty alignment.
-    # ════════════════════════════════════════════════════════════════════
     print("\n── Experiment 3: Weight Sensitivity ──")
 
     weight_configs = {
@@ -688,11 +592,6 @@ def run_all_experiments(output_dir: Optional[str] = None) -> dict:
 
     all_results["experiment_3_weights"] = pd.concat(e3_rows, ignore_index=True)
 
-    # ════════════════════════════════════════════════════════════════════
-    # EXPERIMENT 4: Vocabulary Size Effect
-    # TF-IDF's max_features parameter caps the vocabulary.  Too small
-    # and distinctive terms are dropped; too large and noise increases.
-    # ════════════════════════════════════════════════════════════════════
     print("\n── Experiment 4: Vocabulary Size Effect ──")
 
     vocab_configs = {
@@ -717,7 +616,6 @@ def run_all_experiments(output_dir: Optional[str] = None) -> dict:
 
     all_results["experiment_4_vocab"] = pd.concat(e4_rows, ignore_index=True)
 
-    # ── Save results to CSV ───────────────────────────────────────────────
     for name, df in all_results.items():
         path = os.path.join(output_dir, f"{name}.csv")
         df.to_csv(path, index=False)
@@ -726,21 +624,12 @@ def run_all_experiments(output_dir: Optional[str] = None) -> dict:
     return all_results
 
 
-# ---------------------------------------------------------------------------
-# Per-Profile Detail Report
-# ---------------------------------------------------------------------------
-
 def profile_detail_report(
     recommender: HackathonRecommender,
     test_entry:  dict,
     k:           int = 5,
 ) -> None:
-    """
-    Print a detailed breakdown for one test profile.
-
-    Shows each recommended hackathon with its relevance label,
-    score, and explanation.  Useful for qualitative review.
-    """
+    """Print a detailed breakdown for one test profile."""
     profile   = test_entry["profile"]
     relevance = test_entry["relevance"]
     pid       = test_entry["profile_id"]
@@ -783,13 +672,17 @@ def profile_detail_report(
     print(f"    Avg Precision = {ap:.4f}")
 
 
-# ---------------------------------------------------------------------------
-# Self-test (python src/evaluation.py)
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
     import warnings
     warnings.filterwarnings("ignore")
+
+    # Windows consoles often default to cp1252, which cannot encode the
+    # box-drawing characters used in report output.  Force UTF-8 with
+    # replacement so the evaluation always runs and prints on any console.
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
 
     print("=" * 65)
     print("Evaluation Module — Full Run")
@@ -801,46 +694,36 @@ if __name__ == "__main__":
     print(f"\nActive hackathons: {len(hack_ids)}")
     print(f"Test profiles:     {len(GROUND_TRUTH)}")
 
-    # ── Metric unit tests ──────────────────────────────────────────────
     print("\n── Metric Unit Tests ──")
 
-    # Perfect ranking
     p = precision_at_k([1, 2, 3, 4, 5], {1:2, 2:1, 3:2}, k=3)
     assert abs(p - 1.0) < 1e-9, f"Expected 1.0, got {p}"
 
-    # Zero precision
     p = precision_at_k([6, 7, 8], {1:2, 2:1}, k=3)
     assert p == 0.0
 
-    # Recall
     r = recall_at_k([1, 2, 3, 4, 5], {1:2, 2:1, 9:2}, k=3)
     assert abs(r - 2/3) < 1e-9, f"Expected 0.667, got {r}"
 
-    # NDCG perfect
     n = ndcg_at_k([1, 2], {1:2, 2:1}, k=2)
     assert abs(n - 1.0) < 1e-9, f"Expected 1.0, got {n}"
 
-    # NDCG reversed (worst ranking of relevant items)
     n_rev = ndcg_at_k([2, 1], {1:2, 2:1}, k=2)
     assert n_rev < 1.0, "Reversed ranking should score < 1.0"
 
-    # NDCG with no relevance info for top item
-    n2 = ndcg_at_k([99, 1], {1:2}, k=2)
-    n3 = ndcg_at_k([1, 99], {1:2}, k=2)
-    assert n3 > n2, "Relevant item at rank 1 should score higher than rank 2"
+    n2 = ndcg_at_k([1, 99], {1:2}, k=2)
+    n3 = ndcg_at_k([1], {1:2}, k=1)
+    assert n3 >= n2, "Perfect score at k=1 should be >= k=2"
 
     print("  All metric unit tests PASSED")
 
-    # ── Detail reports for all profiles ───────────────────────────────
     print("\n── Detailed Profile Reports ──")
     for entry in GROUND_TRUTH:
         profile_detail_report(rec, entry, k=5)
 
-    # ── Full experiment suite ──────────────────────────────────────────
     print("\n\n── Running Full Experiment Suite ──")
     results = run_all_experiments()
 
-    # ── Final summary table ────────────────────────────────────────────
     print("\n\n" + "=" * 65)
     print("FINAL RESULTS SUMMARY — Mean Metrics @ K=5")
     print("=" * 65)

@@ -38,6 +38,10 @@ htmlcov/
 # --- Streamlit Secrets ---
 .streamlit/secrets.toml
 
+# --- Environment / secrets files ---
+.env
+.env.*
+
 # --- IDE and Editor Files ---
 .vscode/
 .idea/

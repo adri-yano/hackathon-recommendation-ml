@@ -114,7 +114,9 @@ app = FastAPI(
 # Allow all origins for development (tighten in production)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=["*"],  # DEVELOPMENT ONLY: allow_origins=["*"] is permissive.
+    # For production, replace with specific origins:
+    # allow_origins=["https://your-frontend.com"]
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -257,6 +259,36 @@ class HackathonListItem(BaseModel):
     location:        str
     deadline:        str
     is_active:       bool
+
+
+class NewHackathonRequest(BaseModel):
+    """Request body for POST /hackathons — adds a new event to the catalogue."""
+    hackathon_id:    int    = Field(gt=0, description="Unique positive integer ID.")
+    title:           str    = Field(min_length=1)
+    description:     str    = Field(min_length=1)
+    required_skills: str    = Field(default="")
+    categories:      str    = Field(default="")
+    technologies:    str    = Field(default="")
+    difficulty_level:str    = Field(description="Entry-level | Intermediate | Advanced | Professional")
+    eligibility:     str    = Field(default="Open to All")
+    location:        str    = Field(default="Online (Global)")
+    deadline:        str    = Field(description="YYYY-MM-DD format")
+
+    @field_validator("difficulty_level")
+    @classmethod
+    def validate_difficulty(cls, v: str) -> str:
+        valid = {"Entry-level", "Intermediate", "Advanced", "Professional"}
+        if v not in valid:
+            raise ValueError(f"difficulty_level must be one of {sorted(valid)}. Got: '{v}'")
+        return v
+
+    @field_validator("deadline")
+    @classmethod
+    def validate_deadline(cls, v: str) -> str:
+        import re
+        if not re.match(r"^\d{4}-\d{2}-\d{2}$", v):
+            raise ValueError(f"deadline must be in YYYY-MM-DD format. Got: '{v}'")
+        return v
 
 
 # ── Helper ────────────────────────────────────────────────────────────────────
@@ -474,6 +506,49 @@ def list_hackathons(
         "count":   len(result),
         "filters": {"active_only": active_only, "difficulty": difficulty},
         "data":    [item.model_dump() for item in result],
+    }
+
+
+@app.post(
+    "/hackathons",
+    summary="Add a new hackathon",
+    tags=["Data"],
+)
+def add_hackathon(hackathon: NewHackathonRequest):
+    """
+    Add a new hackathon to the recommendation catalogue and refit the engine.
+
+    The recommender is rebuilt after the new event is inserted, so subsequent
+    calls to POST /recommendations will include the new hackathon.
+    """
+    rec = _get_recommender()
+    hacks = _state.get("hackathons")
+    if hacks is None:
+        raise HTTPException(status_code=503, detail="Data not loaded.")
+
+    try:
+        rec.add_hackathon(hackathon.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+    new_row_df = rec._hackathons_raw[
+        rec._hackathons_raw["hackathon_id"] == hackathon.hackathon_id
+    ]
+    if not new_row_df.empty:
+        import pandas as pd
+        _state["hackathons"] = pd.concat(
+            [hacks, new_row_df], ignore_index=True
+        )
+
+    today = datetime.now().strftime("%Y-%m-%d")
+    is_active = hackathon.deadline >= today
+
+    return {
+        "status":      "success",
+        "message":     f"Hackathon '{hackathon.title}' added and recommender refitted.",
+        "hackathon_id":hackathon.hackathon_id,
+        "is_active":   is_active,
+        "active_pool_size": len(rec.hackathons),
     }
 
 

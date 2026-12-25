@@ -58,43 +58,36 @@ from src.preprocessing import (
     clean_text,
 )
 
-# ---------------------------------------------------------------------------
 # Default configuration
-# ---------------------------------------------------------------------------
 
 DEFAULT_CONFIG = {
     # ── TF-IDF vectoriser parameters ───────────────────────────────────────
-    "tfidf_max_features": 500,   # vocabulary cap
-    "tfidf_ngram_range":  (1, 2),# unigrams + bigrams
-    "tfidf_min_df":       1,     # term must appear in at least 1 doc
-    "tfidf_max_df":       0.85,  # ignore terms in >85% of docs
-    "tfidf_sublinear_tf": True,  # log(1+tf) instead of raw tf
+    "tfidf_max_features": 500,
+    "tfidf_ngram_range":  (1, 2),
+    "tfidf_min_df":       1,
+    "tfidf_max_df":       0.85,
+    "tfidf_sublinear_tf": True,
 
     # ── Scoring weights ────────────────────────────────────────────────────
-    # These two must sum to 1.0.
-    # text_weight:       how much the TF-IDF cosine similarity contributes
-    # experience_weight: how much the ordinal level-alignment contributes
+    # text_weight + experience_weight must sum to 1.0.
     "text_weight":       0.85,
     "experience_weight": 0.15,
 
-    # ── Field-boosting repetition counts (passed to document builder) ──────
-    # Higher value = field repeated more times in the document = higher TF.
+    # ── Field-boosting repetition counts ──────────────────────────────────
     "field_weights": {
-        "skills":       4,  # ~40% of document
-        "interests":    3,  # ~30%
-        "technologies": 2,  # ~20%
-        "categories":   1,  # ~10%
+        "skills":       4,
+        "interests":    3,
+        "technologies": 2,
+        "categories":   1,
     },
 
     # ── Recommendation output ──────────────────────────────────────────────
     "default_top_k":          5,
-    "min_similarity_threshold": 0.05,  # discard near-zero matches
+    "min_similarity_threshold": 0.05,
 }
 
 
-# ---------------------------------------------------------------------------
 # HackathonRecommender
-# ---------------------------------------------------------------------------
 
 class HackathonRecommender:
     """
@@ -161,6 +154,13 @@ class HackathonRecommender:
         -------
         self  (allows method chaining: recommender.fit().recommend(...))
         """
+        from src.preprocessing import HACKATHON_COLS
+        missing = [c for c in HACKATHON_COLS if c not in self._hackathons_raw.columns]
+        if missing:
+            raise ValueError(
+                f"fit: hackathons DataFrame is missing required columns: {missing}"
+            )
+
         # 1. Filter out expired hackathons
         self.hackathons = filter_active_hackathons(
             self._hackathons_raw,
@@ -255,7 +255,11 @@ class HackathonRecommender:
         hackathons = self._hackathons_raw if include_expired else self.hackathons
 
         # ── Step 1: Build developer document ──────────────────────────────
-        # Handle incomplete profiles gracefully by filling missing keys
+        # Handle incomplete profiles gracefully by filling missing keys.
+        # If the developer document turns out to be entirely whitespace,
+        # we do NOT raise an error — the experience alignment score still
+        # provides meaningful ranking signal, so results are returned
+        # based on that component alone.
         safe_profile = self._fill_missing_fields(developer_profile)
 
         dev_document = create_developer_document(
@@ -526,11 +530,86 @@ class HackathonRecommender:
 
     # ── Config helpers ────────────────────────────────────────────────────
 
+    def add_hackathon(self, hackathon_dict: dict) -> "HackathonRecommender":
+        """
+        Add a single new hackathon to the catalogue and refit.
+
+        Validates required fields, prevents duplicate IDs, respects
+        deadline filtering, then rebuilds the TF-IDF vectors.
+
+        Parameters
+        ----------
+        hackathon_dict : dict
+            Must contain: hackathon_id, title, description, required_skills,
+            categories, technologies, difficulty_level, eligibility,
+            location, deadline (YYYY-MM-DD format).
+
+        Returns
+        -------
+        self
+        """
+        from src.preprocessing import HACKATHON_COLS
+        import re as _re
+
+        required_fields = [
+            "hackathon_id", "title", "description", "required_skills",
+            "categories", "technologies", "difficulty_level", "eligibility",
+            "location", "deadline",
+        ]
+        for field in required_fields:
+            if field not in hackathon_dict:
+                raise ValueError(
+                    f"add_hackathon: missing required field '{field}'."
+                )
+
+        hid = hackathon_dict["hackathon_id"]
+        if not isinstance(hid, int) or hid <= 0:
+            raise ValueError(
+                f"add_hackathon: hackathon_id must be a positive integer, got {hid!r}."
+            )
+
+        if hid in self._hackathons_raw["hackathon_id"].values:
+            raise ValueError(
+                f"add_hackathon: hackathon_id {hid} already exists in the catalogue."
+            )
+
+        valid_difficulties = {"Entry-level", "Intermediate", "Advanced", "Professional"}
+        dl = hackathon_dict["difficulty_level"]
+        if dl not in valid_difficulties:
+            raise ValueError(
+                f"add_hackathon: difficulty_level '{dl}' is not valid. "
+                f"Choose from {sorted(valid_difficulties)}."
+            )
+
+        deadline = hackathon_dict["deadline"]
+        if not _re.match(r"^\d{4}-\d{2}-\d{2}$", str(deadline)):
+            raise ValueError(
+                f"add_hackathon: deadline '{deadline}' must be in YYYY-MM-DD format."
+            )
+
+        new_row = {col: hackathon_dict.get(col, "") for col in HACKATHON_COLS}
+        new_row["hackathon_id"] = int(new_row["hackathon_id"])
+
+        new_df = pd.DataFrame([new_row])
+        self._hackathons_raw = pd.concat(
+            [self._hackathons_raw, new_df], ignore_index=True
+        )
+        self.fit()
+        return self
+
+    def refit(self) -> "HackathonRecommender":
+        """Rebuild TF-IDF vectors from current _hackathons_raw."""
+        self._is_fitted = False
+        self.fit()
+        return self
+
     def update_config(self, new_config: dict) -> "HackathonRecommender":
         """
         Update configuration values and re-fit the vectoriser.
 
-        Use this to run experiments with different weight settings.
+        Note: config changes to field_weights affect document construction
+        inside fit(), so calling self.fit() here is correct — it rebuilds
+        both the documents and the TF-IDF matrix with the new settings.
 
         Parameters
         ----------
@@ -540,8 +619,23 @@ class HackathonRecommender:
         -------
         self
         """
+        # Validate weight sum if both are provided
+        merged = {**self.config, **new_config}
+        t_w = merged.get("text_weight", self.config["text_weight"])
+        e_w = merged.get("experience_weight", self.config["experience_weight"])
+        if abs(t_w + e_w - 1.0) > 1e-6:
+            raise ValueError(
+                f"update_config: text_weight ({t_w}) + experience_weight ({e_w}) "
+                f"must sum to 1.0, got {t_w + e_w}."
+            )
+        fw = merged.get("field_weights", self.config["field_weights"])
+        for fname, fval in fw.items():
+            if fval < 0:
+                raise ValueError(
+                    f"update_config: field_weights['{fname}'] must be >= 0, got {fval}."
+                )
         self.config.update(new_config)
-        self._is_fitted = False   # force re-fit with new settings
+        self._is_fitted = False
         self.fit()
         return self
 
@@ -569,8 +663,9 @@ class HackathonRecommender:
         Any missing key is filled with an empty string so text operations
         downstream never encounter None or KeyError.
 
-        This implements the requirement: "handle incomplete profiles
-        and unknown skills gracefully."
+        If ALL text fields are empty after filling, a warning is logged
+        but the system still returns results (experience alignment alone
+        provides ranking signal).
         """
         defaults = {
             "technical_skills":       "",
@@ -581,16 +676,26 @@ class HackathonRecommender:
         }
         filled = {**defaults, **profile}
 
-        # Ensure all values are strings (guard against numeric input)
         for k in defaults:
             filled[k] = str(filled[k]).strip()
+
+        text_fields = [
+            filled["technical_skills"],
+            filled["interests"],
+            filled["preferred_technologies"],
+            filled["preferred_categories"],
+        ]
+        if all(not v for v in text_fields):
+            import logging as _logging
+            _logging.getLogger(__name__).warning(
+                "All text fields are empty in the developer profile. "
+                "Recommendations will be based on experience alignment only."
+            )
 
         return filled
 
 
-# ---------------------------------------------------------------------------
 # Convenience factory function
-# ---------------------------------------------------------------------------
 
 def build_recommender(
     hackathons_path: Optional[str] = None,
@@ -628,13 +733,16 @@ def build_recommender(
     return rec
 
 
-# ---------------------------------------------------------------------------
 # Self-test (python src/recommender.py)
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
     import json
     from src.preprocessing import load_developers
+
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
 
     print("=" * 65)
     print("HackathonRecommender — Self-Test")

@@ -8,6 +8,11 @@ Personalized Hackathon and Software Development Challenge Recommendation System 
 
 ## Project Context
 
+**Extended documentation** lives in `docs/`:
+
+- `docs/CODE_GUIDE.md` — functionality, use, structure, and implementation working of every folder, file, and module, plus the end-to-end data flow diagram.
+- `docs/IMPLEMENTATION_REPORT.md` — implementation narrative, audit findings and fixes, verified evaluation results, full test report, limitations, and reproduction commands.
+
 **Platform:** "Design and Implementation of an Integrated Hackathon and Software Development Challenge Platform with Developer Achievement Tracking and Project Portfolios for Ethiopia."
 
 **Assignment:** Introduction to Machine Learning — Individual Component
@@ -171,26 +176,72 @@ python data/generate_data.py   # always produces identical output (seed=42)
 
 ## Evaluation Results
 
-Metrics were computed against 6 manually reviewed test profiles using Precision@K, Recall@K, and NDCG@K.
+Metrics are computed with **judged-subset evaluation**: only hackathon IDs
+present in each test profile's relevance dictionary contribute to the metric.
+Unjudged items are excluded rather than treated as irrelevant.
 
 ### System vs Random Baseline @ K=5
 
 | Metric | TF-IDF System | Random Baseline | Improvement |
 |---|---|---|---|
-| Precision@5 | **0.767** | 0.150 | +413% |
-| Recall@5 | **0.583** | 0.113 | +416% |
-| NDCG@5 | **0.804** | 0.132 | +511% |
+| Precision@5 | **0.867** | 0.683 | +26.9% |
+| Recall@5 | **0.673** | 0.531 | +26.7% |
+| NDCG@5 | **0.860** | 0.602 | +42.8% |
+| Avg Precision | **0.780** | 0.753 | +3.5% |
+
+The random baseline shuffles only the judged IDs for each profile (200 trials).
 
 ### Key Experiment Findings
 
-- **Skills are the strongest single feature** (NDCG@5 = 0.811 alone)
+- **Default combined config (skills×4, interests×3, tech×2, cats×1) is best** (NDCG@5=0.860)
+- **Experience-only ranking is weakest** (NDCG@5=0.605)
 - **Default weights (0.85/0.15 text/experience) are optimal** — heavier experience weighting hurts quality
-- **Vocabulary of 300–750 terms** produces equivalent results; 500 is a reasonable default
-- **Combining all features** outperforms any single feature in isolation
+- **Vocabulary of 100–1000 terms** produces equivalent results; 500 is a reasonable default
 
 ---
 
-## API Reference
+## Adding New Hackathons at Runtime
+
+The recommender supports adding new events without restarting:
+
+```python
+from src.recommender import build_recommender
+
+rec = build_recommender()
+rec.add_hackathon({
+    "hackathon_id":    99,
+    "title":           "New AI Challenge",
+    "description":     "...",
+    "required_skills": "Python, Machine Learning",
+    "categories":      "AI/ML",
+    "technologies":    "TensorFlow, Pandas",
+    "difficulty_level":"Intermediate",
+    "eligibility":     "Open to All",
+    "location":        "Online (Global)",
+    "deadline":        "2027-12-31",
+})
+# TF-IDF is automatically rebuilt — the new event appears in recommendations.
+```
+
+Via the REST API:
+```bash
+curl -X POST http://localhost:8000/hackathons \
+  -H "Content-Type: application/json" \
+  -d '{
+    "hackathon_id": 99,
+    "title": "New AI Challenge",
+    "description": "...",
+    "required_skills": "Python, Machine Learning",
+    "categories": "AI/ML",
+    "technologies": "TensorFlow, Pandas",
+    "difficulty_level": "Intermediate",
+    "eligibility": "Open to All",
+    "location": "Online (Global)",
+    "deadline": "2027-12-31"
+  }'
+```
+
+---
 
 Base URL: `http://localhost:8000`
 
@@ -199,6 +250,7 @@ Base URL: `http://localhost:8000`
 | GET | `/health` | Server and recommender status |
 | POST | `/recommendations` | Generate ranked recommendations |
 | GET | `/hackathons` | List all hackathons (filterable) |
+| POST | `/hackathons` | Add a new hackathon to the catalogue |
 | GET | `/hackathons/{id}` | Single hackathon + TF-IDF top terms |
 | GET | `/developers` | List developers (paginated) |
 | GET | `/developers/{id}` | Developer profile + their recommendations |
@@ -226,12 +278,14 @@ curl -X POST http://localhost:8000/recommendations \
 ## Tests
 
 ```bash
-# Run all 214 tests
+# Run all 267 tests
 python -m pytest tests/ -v
 
 # Run a specific module
 python -m pytest tests/test_recommender.py -v
 python -m pytest tests/test_evaluation.py -v
+python -m pytest tests/test_generalization.py -v
+python -m pytest tests/test_robustness.py -v
 
 # Run with coverage (requires pytest-cov)
 python -m pytest tests/ --cov=src --cov-report=term-missing
@@ -241,10 +295,14 @@ python -m pytest tests/ --cov=src --cov-report=term-missing
 
 | Module | Tests | What is covered |
 |---|---|---|
-| preprocessing.py | 60 | Loading, cleaning, document construction, filtering, encoding |
-| recommender.py | 56 | Fitting, TF-IDF, similarity, ranking, edge cases, personalisation |
-| evaluation.py | 23 | Metric correctness, system vs baseline |
-| api.py | 58 | All 7 endpoints, validation, errors, filters, pagination |
+| preprocessing.py | 74 | Loading, cleaning, document construction, filtering, encoding |
+| recommender.py | 51 | Fitting, TF-IDF, similarity, ranking, edge cases, personalisation |
+| evaluation.py | 42 | Metric correctness, judged-subset behaviour, system vs baseline |
+| api.py | 66 | All 8 endpoints (incl. POST /hackathons), validation, errors, filters, pagination |
+| test_generalization.py | 21 | New profiles, add_hackathon, duplicate/expired handling |
+| test_robustness.py | 13 | Weight validation, column checks, whitespace profiles |
+
+Verified totals (2026-12-02): **267 passed, 0 failed, 1 warning** (a Starlette/httpx deprecation warning from FastAPI's TestClient — third-party, unrelated to project code).
 
 ---
 

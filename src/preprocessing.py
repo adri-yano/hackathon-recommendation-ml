@@ -28,9 +28,7 @@ import numpy as np
 from datetime import datetime
 from typing import Optional
 
-# ---------------------------------------------------------------------------
 # Constants
-# ---------------------------------------------------------------------------
 
 # Root of the project (one level above this src/ file)
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -79,9 +77,7 @@ DIFFICULTY_MAP = {
     "professional": 4,
 }
 
-# ---------------------------------------------------------------------------
 # Data Loading
-# ---------------------------------------------------------------------------
 
 def load_developers(filepath: str = DEVELOPERS_CSV) -> pd.DataFrame:
     """
@@ -159,9 +155,7 @@ def load_hackathons(filepath: str = HACKATHONS_CSV) -> pd.DataFrame:
     return df
 
 
-# ---------------------------------------------------------------------------
 # Text Cleaning
-# ---------------------------------------------------------------------------
 
 def clean_text(text: str) -> str:
     """
@@ -218,24 +212,30 @@ def clean_text(text: str) -> str:
     return text
 
 
-# ---------------------------------------------------------------------------
 # Document Construction
-# ---------------------------------------------------------------------------
 
 def create_developer_document(profile: dict, weights: Optional[dict] = None) -> str:
     """
-    Combine a developer's features into a single text document.
+    Combine a developer's features into a single text document for TF-IDF.
 
-    The document is what TF-IDF vectorises.  By repeating high-importance
-    fields we give them higher term frequency — a simple and transparent
-    way to implement feature weighting without changing the vectoriser.
+    Field boosting is implemented by repeating each field's cleaned text
+    a configurable number of times in the concatenated document.  This
+    increases the raw term frequency (TF) of terms from high-priority fields.
 
-    Default repetition counts (approximate weight proportions):
-      - technical_skills      × 4  → ~40 % influence
-      - interests             × 3  → ~30 %
-      - preferred_technologies× 2  → ~20 %
-      - preferred_categories  × 1  → ~10 %
-      - experience_level      × 1  (categorical context)
+    Important: when the TF-IDF vectoriser uses sublinear_tf=True (the
+    default), raw TF is transformed as log(1 + tf) before weighting.
+    This means a skill repeated 4 times has effective weight
+    log(1 + 4*count) rather than 4*count.  The stated percentages below
+    are therefore approximate intuitions, not exact mathematical weights.
+    The actual influence of each field also depends on the IDF of each
+    term — rare terms (high IDF) contribute more regardless of repetition.
+
+    Default repetition counts (approximate influence proportions):
+      - technical_skills      x 4  -> ~40% (more with high-IDF skill terms)
+      - interests             x 3  -> ~30%
+      - preferred_technologies x 2 -> ~20%
+      - preferred_categories  x 1  -> ~10%
+      - experience_level      x 1  (categorical context)
 
     Parameters
     ----------
@@ -244,19 +244,13 @@ def create_developer_document(profile: dict, weights: Optional[dict] = None) -> 
         Missing keys are treated as empty strings.
     weights : dict, optional
         Custom repetition counts.  Keys: 'skills', 'interests',
-        'technologies', 'categories'.  Values: positive integers.
+        'technologies', 'categories'.  Values: non-negative integers.
         Example: {'skills': 2, 'interests': 2, 'technologies': 1, 'categories': 1}
 
     Returns
     -------
     str
         A single cleaned string ready for TF-IDF.
-
-    Notes
-    -----
-    Repetition-based weighting is a well-known technique in information
-    retrieval called "field boosting".  It is simple to audit: you can
-    literally read the document and see which terms appear more.
     """
     if weights is None:
         weights = {
@@ -326,9 +320,7 @@ def create_hackathon_document(hackathon: dict) -> str:
     return re.sub(r"\s+", " ", parts).strip()
 
 
-# ---------------------------------------------------------------------------
 # Filtering
-# ---------------------------------------------------------------------------
 
 def filter_active_hackathons(
     hackathons: pd.DataFrame,
@@ -368,9 +360,7 @@ def filter_active_hackathons(
     return active
 
 
-# ---------------------------------------------------------------------------
 # Level Encoding
-# ---------------------------------------------------------------------------
 
 def encode_experience_level(level: str) -> int:
     """
@@ -445,9 +435,7 @@ def experience_similarity(dev_level: str, hack_level: str) -> float:
     return 1.0 - abs(dev_num - hack_num) / max_dist
 
 
-# ---------------------------------------------------------------------------
 # Batch Document Preparation
-# ---------------------------------------------------------------------------
 
 def prepare_hackathon_documents(hackathons: pd.DataFrame) -> list:
     """
@@ -492,9 +480,7 @@ def prepare_developer_document(
     return create_developer_document(profile, weights=weights)
 
 
-# ---------------------------------------------------------------------------
 # Validation Helpers
-# ---------------------------------------------------------------------------
 
 def _validate_columns(df: pd.DataFrame, required: list, name: str) -> None:
     """Raise ValueError if any required column is missing."""
@@ -572,9 +558,7 @@ def get_all_technologies(df: pd.DataFrame, col: str = "technologies") -> list:
     return sorted(all_tech)
 
 
-# ---------------------------------------------------------------------------
 # Convenience Loader
-# ---------------------------------------------------------------------------
 
 def load_all_data(
     developers_path: str = DEVELOPERS_CSV,
@@ -604,9 +588,7 @@ def load_all_data(
     return developers, hackathons
 
 
-# ---------------------------------------------------------------------------
 # Quick self-test
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
     print("Running preprocessing.py self-test ...\n")

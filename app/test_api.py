@@ -33,13 +33,11 @@ def check(label: str, condition: bool, detail: str = ""):
 def section(title: str):
     print(f"\n── {title} ──")
 
-# ═══════════════════════════════════════════════════════════════════════
 print("=" * 60)
 print("FastAPI Endpoint Test Suite")
 print(f"Target: {BASE}")
 print("=" * 60)
 
-# ═══════════════════════════════════════════════════════════════════════
 section("GET /health")
 r = client.get("/health")
 check("Status 200",             r.status_code == 200)
@@ -54,7 +52,6 @@ print(f"  → active={body['active_hackathons']}, "
       f"total={body['total_hackathons']}, "
       f"devs={body['total_developers']}")
 
-# ═══════════════════════════════════════════════════════════════════════
 section("POST /recommendations — ML developer")
 ml_payload = {
     "developer_profile": {
@@ -89,7 +86,6 @@ check("results sorted descending",  all(
 print(f"  → top-1: '{recs[0]['title'][:50]}'  score={recs[0]['combined_score']:.4f}")
 print(f"  → skills match: {recs[0]['matching_details']['matching_skills']}")
 
-# ═══════════════════════════════════════════════════════════════════════
 section("POST /recommendations — Web developer")
 web_payload = {
     "developer_profile": {
@@ -113,7 +109,6 @@ check("Top result is web-related",
       f"Top result: '{top_web}'")
 print(f"  → top-1: '{top_web}'")
 
-# ═══════════════════════════════════════════════════════════════════════
 section("POST /recommendations — Blockchain developer")
 bc_payload = {
     "developer_profile": {
@@ -134,7 +129,6 @@ check("Top result is blockchain-related",
       f"Top result: '{top_bc}'")
 print(f"  → top-1: '{top_bc}'  score={bc_recs[0]['combined_score']:.4f}")
 
-# ═══════════════════════════════════════════════════════════════════════
 section("POST /recommendations — Empty profile (graceful degradation)")
 r = client.post("/recommendations", json={
     "developer_profile": {},
@@ -147,7 +141,6 @@ check("Returns results",   len(body["recommendations"]) > 0,
       str(len(body.get("recommendations", []))))
 print(f"  → returns {len(body['recommendations'])} results for empty profile")
 
-# ═══════════════════════════════════════════════════════════════════════
 section("POST /recommendations — Unknown skills (graceful degradation)")
 r = client.post("/recommendations", json={
     "developer_profile": {
@@ -160,7 +153,6 @@ check("Status 200 (no crash)",  r.status_code == 200,
       f"got {r.status_code}: {r.text[:200]}")
 print(f"  → unknown skills handled gracefully")
 
-# ═══════════════════════════════════════════════════════════════════════
 section("POST /recommendations — Personalisation check")
 r_ml = client.post("/recommendations", json=ml_payload).json()
 r_bc = client.post("/recommendations", json=bc_payload).json()
@@ -172,7 +164,6 @@ check("ML and blockchain get different top results",
 print(f"  → ML top-1:         '{top_ml}'")
 print(f"  → Blockchain top-1: '{top_bc}'")
 
-# ═══════════════════════════════════════════════════════════════════════
 section("POST /recommendations — Config overrides")
 r = client.post("/recommendations", json={
     "developer_profile": ml_payload["developer_profile"],
@@ -186,7 +177,6 @@ check("Status 200 with config overrides", r.status_code == 200,
       f"got {r.status_code}: {r.text[:200]}")
 print(f"  → config overrides accepted")
 
-# ═══════════════════════════════════════════════════════════════════════
 section("POST /recommendations — Input validation")
 
 # Invalid experience_level
@@ -214,7 +204,6 @@ check("422 for top_k < 1",
       r.status_code == 422,
       f"got {r.status_code}")
 
-# ═══════════════════════════════════════════════════════════════════════
 section("GET /hackathons")
 r = client.get("/hackathons")
 check("Status 200", r.status_code == 200)
@@ -248,7 +237,6 @@ print(f"  → {adv_body['count']} Advanced hackathons returned")
 r = client.get("/hackathons?difficulty=Godlike")
 check("422 for invalid difficulty", r.status_code == 422)
 
-# ═══════════════════════════════════════════════════════════════════════
 section("GET /hackathons/{id}")
 r = client.get("/hackathons/1")
 check("Status 200", r.status_code == 200)
@@ -264,7 +252,6 @@ print(f"  → top TF-IDF terms: "
 r = client.get("/hackathons/9999")
 check("404 for unknown hackathon_id", r.status_code == 404)
 
-# ═══════════════════════════════════════════════════════════════════════
 section("GET /developers")
 r = client.get("/developers")
 check("Status 200", r.status_code == 200)
@@ -293,7 +280,6 @@ print(f"  → {exp_body['total']} Expert developers")
 r = client.get("/developers?experience_level=Ninja")
 check("422 for invalid level", r.status_code == 422)
 
-# ═══════════════════════════════════════════════════════════════════════
 section("GET /developers/{id}")
 r = client.get("/developers/1?top_k=5")
 check("Status 200", r.status_code == 200)
@@ -307,7 +293,6 @@ print(f"  → Top rec:   {body['recommendations'][0]['title'][:50]}")
 r = client.get("/developers/9999")
 check("404 for unknown developer_id", r.status_code == 404)
 
-# ═══════════════════════════════════════════════════════════════════════
 section("GET /scores/{developer_id}")
 r = client.get("/scores/1")
 check("Status 200", r.status_code == 200)
@@ -323,12 +308,10 @@ print(f"  → {len(body['scores'])} scores returned, "
       f"top: {body['scores'][0]['title'][:45]}  "
       f"({body['scores'][0]['combined_score']:.4f})")
 
-# ═══════════════════════════════════════════════════════════════════════
 section("404 for unknown route")
 r = client.get("/nonexistent")
 check("404 status", r.status_code == 404)
 
-# ═══════════════════════════════════════════════════════════════════════
 print()
 print("=" * 60)
 total = passed + failed

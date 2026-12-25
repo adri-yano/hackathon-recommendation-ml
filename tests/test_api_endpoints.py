@@ -25,20 +25,16 @@ sys.path.insert(0, PROJECT_ROOT)
 from fastapi.testclient import TestClient
 from app.api import app
 
-# ---------------------------------------------------------------------------
 # Single module-scoped client that triggers the full lifespan (startup).
 # Using `with TestClient(app)` ensures __aenter__ fires, which runs the
 # lifespan context manager and populates _state.
-# ---------------------------------------------------------------------------
 @pytest.fixture(scope="module")
 def client():
     with TestClient(app) as c:
         yield c
 
 
-# ---------------------------------------------------------------------------
 # GET /health
-# ---------------------------------------------------------------------------
 
 class TestHealthEndpoint:
 
@@ -67,9 +63,7 @@ class TestHealthEndpoint:
         assert "timestamp" in body
 
 
-# ---------------------------------------------------------------------------
 # POST /recommendations
-# ---------------------------------------------------------------------------
 
 class TestRecommendationsEndpoint:
 
@@ -206,9 +200,7 @@ class TestRecommendationsEndpoint:
         assert r.status_code == 200
 
 
-# ---------------------------------------------------------------------------
 # GET /hackathons
-# ---------------------------------------------------------------------------
 
 class TestHackathonsEndpoint:
 
@@ -251,9 +243,7 @@ class TestHackathonsEndpoint:
         assert body["count"] == len(body["data"])
 
 
-# ---------------------------------------------------------------------------
 # GET /hackathons/{id}
-# ---------------------------------------------------------------------------
 
 class TestHackathonByIdEndpoint:
 
@@ -290,9 +280,7 @@ class TestHackathonByIdEndpoint:
         assert "is_active" in body["data"]
 
 
-# ---------------------------------------------------------------------------
 # GET /developers
-# ---------------------------------------------------------------------------
 
 class TestDevelopersEndpoint:
 
@@ -331,9 +319,7 @@ class TestDevelopersEndpoint:
             assert field in d
 
 
-# ---------------------------------------------------------------------------
 # GET /developers/{id}
-# ---------------------------------------------------------------------------
 
 class TestDeveloperByIdEndpoint:
 
@@ -356,9 +342,7 @@ class TestDeveloperByIdEndpoint:
         assert client.get("/developers/9999").status_code == 404
 
 
-# ---------------------------------------------------------------------------
 # GET /scores/{developer_id}
-# ---------------------------------------------------------------------------
 
 class TestScoresEndpoint:
 
@@ -382,9 +366,7 @@ class TestScoresEndpoint:
         assert client.get("/scores/9999").status_code == 404
 
 
-# ---------------------------------------------------------------------------
 # 404 for unknown routes
-# ---------------------------------------------------------------------------
 
 class TestUnknownRoutes:
 
@@ -392,5 +374,86 @@ class TestUnknownRoutes:
         assert client.get("/nonexistent").status_code == 404
 
     def test_wrong_method_405(self, client):
-        r = client.get("/recommendations")   # POST endpoint called with GET
+        r = client.get("/recommendations")
         assert r.status_code == 405
+
+
+# POST /hackathons — adding new events through the API
+# NOTE: these tests intentionally run last because they mutate the shared
+# module-scoped recommender state (they add new catalogue events).
+
+from datetime import datetime, timedelta
+
+FUTURE_DEADLINE = (datetime.now() + timedelta(days=120)).strftime("%Y-%m-%d")
+
+NEW_EVENT_PAYLOAD = {
+    "hackathon_id":    990,
+    "title":           "API-added Rust Systems Challenge",
+    "description":     "A systems programming challenge for Rust and WebAssembly developers.",
+    "required_skills": "Rust, WebAssembly, Systems Programming",
+    "categories":      "Systems Programming, Open Source",
+    "technologies":    "Rust, LLVM, WebAssembly",
+    "difficulty_level":"Advanced",
+    "eligibility":     "Open to All",
+    "location":        "Online (Global)",
+    "deadline":        FUTURE_DEADLINE,
+}
+
+
+class TestAddHackathonEndpoint:
+
+    def test_add_new_event_returns_success(self, client):
+        r = client.post("/hackathons", json=NEW_EVENT_PAYLOAD)
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["status"] == "success"
+        assert body["hackathon_id"] == 990
+        assert body["is_active"] is True
+
+    def test_added_event_is_listed(self, client):
+        body = client.get(f"/hackathons/{NEW_EVENT_PAYLOAD['hackathon_id']}").json()
+        assert body["data"]["title"] == NEW_EVENT_PAYLOAD["title"]
+
+    def test_added_event_appears_in_recommendations(self, client):
+        payload = {
+            "developer_profile": {
+                "technical_skills":      "Rust, WebAssembly, Systems Programming",
+                "experience_level":      "Advanced",
+                "interests":             "Systems Programming",
+                "preferred_technologies":"Rust, LLVM",
+                "preferred_categories":  "Systems Programming",
+            },
+            "top_k": 20,
+        }
+        body = client.post("/recommendations", json=payload).json()
+        ids = [rec["hackathon_id"] for rec in body["recommendations"]]
+        assert NEW_EVENT_PAYLOAD["hackathon_id"] in ids
+
+    def test_duplicate_id_returns_422(self, client):
+        r = client.post("/hackathons", json=NEW_EVENT_PAYLOAD)
+        assert r.status_code == 422
+        body_text = str(r.json())
+        assert "already exists" in body_text
+
+    def test_invalid_difficulty_returns_422(self, client):
+        bad = {**NEW_EVENT_PAYLOAD,
+               "hackathon_id": 989, "difficulty_level": "Godlike"}
+        r = client.post("/hackathons", json=bad)
+        assert r.status_code == 422
+
+    def test_invalid_deadline_returns_422(self, client):
+        bad = {**NEW_EVENT_PAYLOAD,
+               "hackathon_id": 988, "deadline": "17/06/2027"}
+        r = client.post("/hackathons", json=bad)
+        assert r.status_code == 422
+
+    def test_missing_title_returns_422(self, client):
+        bad = {k: v for k, v in NEW_EVENT_PAYLOAD.items() if k != "title"}
+        bad["hackathon_id"] = 987
+        r = client.post("/hackathons", json=bad)
+        assert r.status_code == 422
+
+    def test_nonpositive_id_returns_422(self, client):
+        bad = {**NEW_EVENT_PAYLOAD, "hackathon_id": -5}
+        r = client.post("/hackathons", json=bad)
+        assert r.status_code == 422

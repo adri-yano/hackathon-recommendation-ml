@@ -22,9 +22,7 @@ from src.preprocessing import load_developers, load_hackathons, filter_active_ha
 from src.recommender   import build_recommender, HackathonRecommender
 
 
-# ---------------------------------------------------------------------------
 # Data fixtures
-# ---------------------------------------------------------------------------
 
 @pytest.fixture(scope="session")
 def developers():
@@ -44,9 +42,7 @@ def active_hackathons(hackathons):
     return filter_active_hackathons(hackathons)
 
 
-# ---------------------------------------------------------------------------
 # Recommender fixture
-# ---------------------------------------------------------------------------
 
 @pytest.fixture(scope="session")
 def recommender(hackathons):
@@ -59,9 +55,7 @@ def recommender(hackathons):
     return rec
 
 
-# ---------------------------------------------------------------------------
 # Profile fixtures
-# ---------------------------------------------------------------------------
 
 @pytest.fixture
 def ml_profile():
@@ -126,9 +120,7 @@ def minimal_profile():
     return {"experience_level": "Beginner"}
 
 
-# ---------------------------------------------------------------------------
 # Small synthetic DataFrames for unit tests (independent of CSV files)
-# ---------------------------------------------------------------------------
 
 @pytest.fixture
 def tiny_hackathons_df():

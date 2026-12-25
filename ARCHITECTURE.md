@@ -403,58 +403,110 @@ GET  /hackathons/{id}           # Get specific hackathon
 
 ## 6. Evaluation Methodology
 
-### Evaluation Challenge
+### Evaluation Approach: Judged-Subset Evaluation
 
-Since this is a synthetic dataset without real user interactions, we cannot measure true recommendation accuracy. Instead, we evaluate:
+Metrics are computed only over hackathons that appear in each test profile's
+relevance dictionary.  Unjudged items (IDs absent from the dict) are excluded
+entirely rather than treated as irrelevant.  This avoids penalising the system
+for retrieving unlabelled items that may in fact be relevant — the standard
+approach in information retrieval when annotation coverage is partial.
 
-1. **Algorithmic Correctness**: Does the system correctly compute similarities?
-2. **Relevance Assessment**: Manual review of recommendation quality
-3. **Relative Comparison**: Which configuration performs better?
+The helper `filter_to_judged(ranked_ids, relevance)` in `src/evaluation.py`
+implements this filtering before every metric call.
 
 ### Metrics
 
-#### Precision@K
-```
-Precision@K = (Number of relevant items in top K) / K
-```
-Measures the proportion of recommended items that are relevant.
+**Precision@K** — fraction of the judged top-K that are relevant.
 
-#### Recall@K
-```
-Recall@K = (Number of relevant items in top K) / (Total relevant items)
-```
-Measures the proportion of relevant items that were recommended.
+**Recall@K** — fraction of all judged-relevant items found in judged top-K.
 
-#### NDCG@K (Normalized Discounted Cumulative Gain)
-```
-DCG@K = Σ(rel_i / log2(i + 1))  for i = 1 to K
-NDCG@K = DCG@K / IDCG@K
-```
-Measures ranking quality, giving higher weight to relevant items at top positions.
+**NDCG@K** — ranking quality; penalises relevant items ranked low.  Computed
+on the judged-only ranked list, so rank positions reflect position among judged
+items, not the full 33-hackathon pool.
 
-### Ground Truth Creation
+**Average Precision** — area under the precision-recall curve (judged subset).
 
-We'll manually create 5-10 test developer profiles with documented relevance judgments:
+### Ground Truth
 
-**Example:**
-```
-Test Profile: Junior Python Developer interested in AI
-Relevant Hackathons: [AI for Healthcare, ML Challenge, Python Sprint]
-Relevance Scores: {1: 1.0, 5: 0.8, 12: 0.6, ...}
-```
+6 manually labelled test profiles (TP1–TP6) with relevance scores:
+
+- 2 = Highly relevant (strong skill + interest + level match)
+- 1 = Somewhat relevant (partial match)
+- 0 = Not relevant
+
+### Actual Results (judged-subset evaluation, default config, n_trials=200)
+
+**System vs Random Baseline @ K=5:**
+
+| Metric         | TF-IDF System | Random Baseline | Improvement |
+|----------------|:-------------:|:---------------:|:-----------:|
+| Precision@5    | 0.867         | 0.683           | +26.9%      |
+| Recall@5       | 0.673         | 0.531           | +26.7%      |
+| NDCG@5         | 0.860         | 0.602           | +42.8%      |
+| Avg Precision  | 0.780         | 0.753           | +3.5%       |
+
+Note: The random baseline also uses judged-subset evaluation, shuffling only
+the judged IDs for each profile.  This makes the comparison fair.
+
+**Per-Profile NDCG@5:**
+
+| Profile | Description                                   | NDCG@5 |
+|---------|-----------------------------------------------|:------:|
+| TP1     | Intermediate Python/ML developer              | 0.862  |
+| TP2     | Advanced JS/React full-stack developer        | 1.000  |
+| TP3     | Advanced blockchain/Web3 developer            | 1.000  |
+| TP4     | Beginner Flutter/mobile developer             | 0.927  |
+| TP5     | Expert DevOps/cloud engineer                  | 0.741  |
+| TP6     | Intermediate data scientist                   | 0.628  |
 
 ### Baseline Comparison
 
-**Random Baseline**: Randomly recommend K hackathons
-**Popularity Baseline**: Recommend most popular categories
-**Our System**: TF-IDF + Cosine Similarity
+**Random Baseline**: shuffles only the judged IDs for each profile (not the
+full 33-hackathon pool) and averages over 200 trials.
 
 ### Experiments
 
-1. **Single Feature vs Combined**: Compare using only skills vs all features
-2. **Weight Sensitivity**: Test different feature weight configurations
-3. **Vocabulary Size**: Test different max_features in TF-IDF
-4. **N-gram Impact**: Compare unigrams vs unigrams+bigrams
+1. **Single Feature vs Combined**: skills alone achieves NDCG@5=0.841; default
+   combined config achieves NDCG@5=0.860.
+2. **Weight Sensitivity**: default (0.85/0.15) is optimal; heavier experience
+   weighting (0.5/0.5) drops NDCG@5 to 0.833.
+3. **Vocabulary Size**: range 100–1000 produces equivalent results (0.860–0.874).
+   500 is a reasonable default.
+
+---
+
+## 7. add_hackathon / refit Capability
+
+`HackathonRecommender.add_hackathon(hackathon_dict)` appends a new event and
+immediately calls `fit()` to rebuild the TF-IDF matrix.
+
+Validations performed:
+- All 10 required fields must be present.
+- `hackathon_id` must be a positive integer with no duplicate.
+- `difficulty_level` must be one of the 4 valid values.
+- `deadline` must match `YYYY-MM-DD` format.
+
+Expired events are accepted into `_hackathons_raw` but excluded from active
+recommendations by `filter_active_hackathons()` during `fit()`.
+
+`HackathonRecommender.refit()` rebuilds vectors from the current
+`_hackathons_raw` without adding a new event — useful after external CSV
+changes.
+
+---
+
+## 8. Validation Improvements
+
+| Validation                               | Location                |
+|------------------------------------------|-------------------------|
+| Required columns check before fit()     | `recommender.fit()`     |
+| text_weight + experience_weight == 1.0  | `update_config()`       |
+| field_weights values >= 0               | `update_config()`       |
+| deadline format YYYY-MM-DD              | `add_hackathon()`       |
+| difficulty_level in allowed set         | `add_hackathon()`       |
+| hackathon_id is positive integer        | `add_hackathon()`       |
+| duplicate hackathon_id prevention       | `add_hackathon()`       |
+| empty-profile warning (all text empty)  | `_fill_missing_fields()`|
 
 ---
 
