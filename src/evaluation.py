@@ -7,6 +7,21 @@ when computing Precision, Recall, NDCG, and AP.  Unjudged items
 (IDs absent from the relevance dict) are excluded entirely rather
 than treated as irrelevant.  This avoids penalising the system for
 retrieving unlabelled items that may in fact be relevant.
+
+Retrievability consistency: judged IDs that are not present in the
+recommender's active catalogue (their deadlines expired before the
+evaluation reference date) are additionally removed from metric
+denominators and reported per profile in `excluded_judged_ids`.
+Denominators therefore cover the judged-AND-retrievable subset, so a
+relevant-but-expired event can no longer depress Recall/NDCG/AP in a
+way no ranking improvement could fix.
+
+Reproducibility: evaluation runs pin a reference date
+(DEFAULT_EVAL_REFERENCE_DATE, overridable via the EVAL_REFERENCE_DATE
+environment variable as YYYY-MM-DD) so the same catalogue snapshot and
+the same metrics can be reproduced later regardless of wall-clock
+drift. Runtime services (Streamlit/FastAPI) still filter against the
+real current date; only evaluation is pinned.
 """
 
 import os
@@ -26,6 +41,58 @@ from src.preprocessing import load_developers, load_hackathons
 
 random.seed(42)
 np.random.seed(42)
+
+# ---------------------------------------------------------------------------
+# Evaluation reference date (reproducible catalogue snapshot)
+# ---------------------------------------------------------------------------
+
+DEFAULT_EVAL_REFERENCE_DATE = "2026-12-02"
+
+
+def get_evaluation_reference_date() -> str:
+    """
+    Return the reference date used to freeze the evaluation catalogue.
+
+    Resolution order:
+      1. EVAL_REFERENCE_DATE environment variable (YYYY-MM-DD)
+      2. DEFAULT_EVAL_REFERENCE_DATE module constant
+
+    Only evaluation is pinned to this date; the live services keep
+    filtering against the actual current date.
+    """
+    return os.environ.get("EVAL_REFERENCE_DATE", DEFAULT_EVAL_REFERENCE_DATE)
+
+
+def _build_eval_recommender(config=None, reference_date=None):
+    """
+    Build the evaluation recommender on the pinned snapshot date so every
+    experiment configuration is scored against the identical catalogue.
+    """
+    if reference_date is None:
+        reference_date = get_evaluation_reference_date()
+    return build_recommender(config=config, reference_date=reference_date)
+
+
+def retrievable_relevance(entry: dict, active_ids) -> tuple:
+    """
+    Split one ground-truth entry's judgments into (retrievable, excluded).
+
+    Parameters
+    ----------
+    entry      : dict with 'relevance' mapping hackathon_id -> grade
+    active_ids : iterable of hackathon IDs present in the active catalogue
+
+    Returns
+    -------
+    (relevance, excluded) where `relevance` keeps only judged IDs that the
+    recommender can actually retrieve, and `excluded` lists the judged IDs
+    dropped because their deadlines expired before the reference date.
+    """
+    active = set(active_ids)
+    relevance = {k: v for k, v in entry["relevance"].items() if k in active}
+    excluded = sorted(set(entry["relevance"]) - set(relevance))
+    return relevance, excluded
+
 
 
 GROUND_TRUTH = [
@@ -353,8 +420,10 @@ def evaluate_recommender(
     """
     Evaluate a fitted recommender against ground-truth test profiles.
 
-    Uses judged-subset evaluation: only hackathon IDs present in each
-    profile's relevance dict contribute to the metric computations.
+    Uses judged-subset evaluation restricted to retrievable items: judged
+    IDs absent from the recommender's active catalogue are removed from
+    metric denominators and reported in `excluded_judged_ids`, so expired
+    judged events cannot structurally depress Recall/NDCG/AP.
 
     Parameters
     ----------
@@ -370,10 +439,13 @@ def evaluate_recommender(
         k_values = [3, 5, 10]
 
     rows = []
+    active_ids = set(recommender.hackathons["hackathon_id"].tolist())
     for entry in ground_truth:
         profile   = entry["profile"]
         relevance = entry["relevance"]
         pid       = entry["profile_id"]
+
+        rel_retrievable, excluded_ids = retrievable_relevance(entry, active_ids)
 
         score_df   = recommender.get_similarity_scores(profile)
         ranked_ids = score_df["hackathon_id"].tolist()
@@ -383,10 +455,11 @@ def evaluate_recommender(
                 "profile_id":     pid,
                 "description":    entry["description"],
                 "k":              k,
-                "precision_at_k": round(precision_at_k(ranked_ids, relevance, k), 4),
-                "recall_at_k":    round(recall_at_k(ranked_ids,    relevance, k), 4),
-                "ndcg_at_k":      round(ndcg_at_k(ranked_ids,      relevance, k), 4),
-                "avg_precision":  round(average_precision(ranked_ids, relevance),  4),
+                "excluded_judged_ids": excluded_ids,
+                "precision_at_k": round(precision_at_k(ranked_ids, rel_retrievable, k), 4),
+                "recall_at_k":    round(recall_at_k(ranked_ids,    rel_retrievable, k), 4),
+                "ndcg_at_k":      round(ndcg_at_k(ranked_ids,      rel_retrievable, k), 4),
+                "avg_precision":  round(average_precision(ranked_ids, rel_retrievable),  4),
             })
 
     return pd.DataFrame(rows)
@@ -401,8 +474,10 @@ def random_baseline(
     """
     Random baseline using judged-subset evaluation.
 
-    For each profile, only the judged hackathon IDs are shuffled, so
-    the baseline is evaluated on the same judged subset as the system.
+    For each profile, only the judged hackathon IDs that are also
+    retrievable (present in `hackathon_ids`) are shuffled, so the baseline
+    is evaluated on exactly the same judged-and-retrievable subset as the
+    system being compared against it.
 
     Parameters
     ----------
@@ -419,11 +494,13 @@ def random_baseline(
         k_values = [3, 5, 10]
 
     rows = []
+    pool_ids = set(hackathon_ids)
     for entry in ground_truth:
         relevance = entry["relevance"]
         pid       = entry["profile_id"]
 
-        judged_ids = list(relevance.keys())
+        judged_ids = [hid for hid in relevance.keys() if hid in pool_ids]
+        rel_pool   = {hid: grade for hid, grade in relevance.items() if hid in pool_ids}
 
         for k in k_values:
             prec_scores = []
@@ -434,10 +511,10 @@ def random_baseline(
             for _ in range(n_trials):
                 shuffled = judged_ids.copy()
                 random.shuffle(shuffled)
-                prec_scores.append(precision_at_k(shuffled, relevance, k))
-                rec_scores.append( recall_at_k(   shuffled, relevance, k))
-                ndcg_scores.append(ndcg_at_k(     shuffled, relevance, k))
-                ap_scores.append(  average_precision(shuffled, relevance))
+                prec_scores.append(precision_at_k(shuffled, rel_pool, k))
+                rec_scores.append( recall_at_k(   shuffled, rel_pool, k))
+                ndcg_scores.append(ndcg_at_k(     shuffled, rel_pool, k))
+                ap_scores.append(  average_precision(shuffled, rel_pool))
 
             rows.append({
                 "profile_id":     pid,
@@ -503,10 +580,20 @@ def run_all_experiments(output_dir: Optional[str] = None) -> dict:
 
     print("=" * 65)
     print("Running Evaluation Experiments")
+    print(f"Reference date (catalogue snapshot): {get_evaluation_reference_date()}")
     print("=" * 65)
 
-    rec_default = build_recommender()
+    rec_default = _build_eval_recommender()
     hack_ids    = rec_default.hackathons["hackathon_id"].tolist()
+    snap_active = set(hack_ids)
+    excluded_summary = {
+        entry["profile_id"]: sorted(
+            hid for hid in entry["relevance"] if hid not in snap_active
+        )
+        for entry in GROUND_TRUTH
+    }
+    print("Judged IDs excluded as expired at the snapshot:",
+          {p: e for p, e in excluded_summary.items() if e} or "none")
 
     print("\n── Experiment 1: Baseline Comparison ──")
 
@@ -556,7 +643,7 @@ def run_all_experiments(output_dir: Optional[str] = None) -> dict:
 
     e2_rows = []
     for cfg_name, cfg in feature_configs.items():
-        rec = build_recommender(config=cfg)
+        rec = _build_eval_recommender(config=cfg)
         df  = evaluate_recommender(rec, GROUND_TRUTH, k_values)
         s   = summarise(df, cfg_name)
         e2_rows.append(s.assign(config=cfg_name).reset_index())
@@ -581,7 +668,7 @@ def run_all_experiments(output_dir: Optional[str] = None) -> dict:
 
     e3_rows = []
     for cfg_name, cfg in weight_configs.items():
-        rec = build_recommender(config=cfg)
+        rec = _build_eval_recommender(config=cfg)
         df  = evaluate_recommender(rec, GROUND_TRUTH, k_values)
         s   = summarise(df, cfg_name)
         e3_rows.append(s.assign(config=cfg_name).reset_index())
@@ -605,7 +692,7 @@ def run_all_experiments(output_dir: Optional[str] = None) -> dict:
 
     e4_rows = []
     for cfg_name, cfg in vocab_configs.items():
-        rec = build_recommender(config=cfg)
+        rec = _build_eval_recommender(config=cfg)
         df  = evaluate_recommender(rec, GROUND_TRUTH, k_values)
         s   = summarise(df, cfg_name)
         e4_rows.append(s.assign(config=cfg_name).reset_index())
@@ -688,10 +775,11 @@ if __name__ == "__main__":
     print("Evaluation Module — Full Run")
     print("=" * 65)
 
-    rec = build_recommender()
+    rec = _build_eval_recommender()
     hack_ids = rec.hackathons["hackathon_id"].tolist()
 
-    print(f"\nActive hackathons: {len(hack_ids)}")
+    print(f"\nEvaluation reference date: {get_evaluation_reference_date()}")
+    print(f"Active hackathons at snapshot: {len(hack_ids)}")
     print(f"Test profiles:     {len(GROUND_TRUTH)}")
 
     print("\n── Metric Unit Tests ──")
@@ -728,9 +816,14 @@ if __name__ == "__main__":
     print("FINAL RESULTS SUMMARY — Mean Metrics @ K=5")
     print("=" * 65)
 
-    rec_default = build_recommender()
+    rec_default = _build_eval_recommender()
     final_df    = evaluate_recommender(rec_default, GROUND_TRUTH, [5])
     rand_df     = random_baseline(hack_ids, GROUND_TRUTH, [5], n_trials=200)
+
+    print(f"\n  Reference date: {get_evaluation_reference_date()}  |  "
+          f"active at snapshot: {len(hack_ids)}")
+    excluded_any = final_df[final_df["k"] == 5]["excluded_judged_ids"].apply(len).sum()
+    print(f"  Judged IDs excluded as expired (all profiles): {excluded_any}")
 
     print("\n  System vs Baseline @ K=5:")
     print(f"  {'Metric':<25} {'TF-IDF System':>15} {'Random Baseline':>18} {'Improvement':>14}")

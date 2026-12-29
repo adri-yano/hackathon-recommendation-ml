@@ -43,21 +43,23 @@ class TestRecommenderFit:
     def test_is_fitted_after_fit(self, recommender):
         assert recommender._is_fitted is True
 
-    def test_active_hackathon_count(self, recommender):
-        """After fit, only active hackathons remain in rec.hackathons."""
-        assert len(recommender.hackathons) == 33
+    def test_active_hackathon_count(self, recommender, hackathons):
+        """Active pool must equal the CSV-derived filtered count, at any date."""
+        expected = len(filter_active_hackathons(hackathons))
+        assert expected > 0
+        assert len(recommender.hackathons) == expected
 
     def test_vectorizer_fitted(self, recommender):
         assert recommender.vectorizer is not None
 
     def test_hack_matrix_shape(self, recommender):
         rows, cols = recommender._hack_matrix.shape
-        assert rows == 33, f"Expected 33 rows, got {rows}"
-        assert cols == 500, f"Expected 500 cols (vocab), got {cols}"
+        assert rows == len(recommender.hackathons)
+        assert cols == recommender.config["tfidf_max_features"]
 
     def test_vocabulary_size(self, recommender):
         vocab = recommender.get_vocabulary()
-        assert len(vocab) == 500
+        assert len(vocab) == recommender.config["tfidf_max_features"]
 
     def test_recommend_before_fit_raises(self, hackathons):
         rec = HackathonRecommender(hackathons)
@@ -408,3 +410,78 @@ class TestConfiguration:
         assert isinstance(df, pd.DataFrame)
         assert "combined_score" in df.columns
         assert "similarity_score" in df.columns
+
+
+class TestRecommendationSignalAndGating:
+    """Behavioural contract for combined-score gating and signal labelling."""
+
+    @pytest.mark.parametrize("level", ["Beginner", "Intermediate", "Advanced", "Expert"])
+    def test_level_only_profile_returns_ranked_results(self, recommender, level):
+        results = recommender.recommend(
+            {"experience_level": level}, top_k=5
+        )
+        assert len(results) > 0, (
+            f"Level-only '{level}' profile must not silently return zero results"
+        )
+        assert all(r["profile_signal"] == "experience_only" for r in results)
+        assert all("experience alignment" in r["recommendation_basis"] for r in results)
+        scores = [r["combined_score"] for r in results]
+        assert scores == sorted(scores, reverse=True)
+
+    def test_level_only_expert_ranks_level_aligned_events_first(self, recommender):
+        results = recommender.recommend(
+            {"experience_level": "Expert"}, top_k=5
+        )
+        top = results[0]
+        assert top["experience_alignment_score"] >= results[-1]["experience_alignment_score"]
+        assert top["combined_score"] > 0.0
+
+    def test_unknown_skills_flagged_as_experience_only(self, recommender):
+        profile = {
+            "technical_skills": "ZorpLang, PlasmaCompiler",
+            "experience_level": "Advanced",
+        }
+        results = recommender.recommend(profile, top_k=5)
+        assert len(results) > 0
+        assert all(r["similarity_score"] == 0.0 for r in results), (
+            "Unknown skills must not create accidental text similarity"
+        )
+        assert all(r["profile_signal"] == "experience_only" for r in results)
+        assert "experience alignment only" in results[0]["recommendation_basis"]
+
+    def test_empty_profile_is_explained_not_silent(self, recommender):
+        results = recommender.recommend({}, top_k=3)
+        assert len(results) > 0
+        assert results[0]["profile_signal"] in {"experience_only", "no_signal"}
+        assert len(results[0]["recommendation_basis"]) > 0
+
+    def test_skills_and_interests_profile_reports_text_signal(self, recommender):
+        profile = {
+            "technical_skills": "Python, Machine Learning",
+            "interests": "Artificial Intelligence, HealthTech",
+            "experience_level": "Intermediate",
+            "preferred_technologies": "TensorFlow",
+            "preferred_categories": "AI/ML",
+        }
+        results = recommender.recommend(profile, top_k=5)
+        assert len(results) > 0
+        assert all(r["profile_signal"] == "text+experience" for r in results)
+        assert results[0]["similarity_score"] > 0.0
+        assert "text similarity" in results[0]["recommendation_basis"]
+
+    def test_below_gate_fallback_never_returns_silent_empty(self, hackathons, ml_profile):
+        rec = HackathonRecommender(
+            hackathons, config={"min_combined_score": 0.99}
+        )
+        rec.fit()
+        results = rec.recommend(ml_profile, top_k=3)
+        assert len(results) > 0, "Fallback path must still return explained results"
+        assert all("notice" in r for r in results)
+        assert "below the similarity threshold" in results[0]["notice"]
+        assert results[0]["profile_signal"] == "text+experience"
+
+    def test_min_combined_score_validation(self, hackathons):
+        rec = HackathonRecommender(hackathons)
+        rec.fit()
+        with pytest.raises(ValueError, match="min_combined_score"):
+            rec.update_config({"min_combined_score": 1.5})

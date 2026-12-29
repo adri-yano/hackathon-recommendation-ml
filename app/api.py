@@ -520,6 +520,13 @@ def add_hackathon(hackathon: NewHackathonRequest):
 
     The recommender is rebuilt after the new event is inserted, so subsequent
     calls to POST /recommendations will include the new hackathon.
+
+    Persistence: the addition is TEMPORARY and process-local. It lives only in
+    this API process's in-memory recommender state; nothing is written to
+    data/hackathons.csv or any database, so the event disappears when the
+    service restarts. The Streamlit interface maintains its own separate
+    recommender instance and does not automatically receive events added
+    through this endpoint.
     """
     rec = _get_recommender()
     hacks = _state.get("hackathons")
@@ -545,10 +552,15 @@ def add_hackathon(hackathon: NewHackathonRequest):
 
     return {
         "status":      "success",
-        "message":     f"Hackathon '{hackathon.title}' added and recommender refitted.",
+        "message":     (
+            f"Hackathon '{hackathon.title}' added and recommender refitted "
+            f"(temporary for this process — not persisted; lost on restart; "
+            f"not shared with the Streamlit instance)."
+        ),
         "hackathon_id":hackathon.hackathon_id,
         "is_active":   is_active,
         "active_pool_size": len(rec.hackathons),
+        "persisted":   False,
     }
 
 

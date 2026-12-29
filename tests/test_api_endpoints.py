@@ -24,6 +24,12 @@ sys.path.insert(0, PROJECT_ROOT)
 
 from fastapi.testclient import TestClient
 from app.api import app
+from src.preprocessing import load_hackathons, filter_active_hackathons
+
+
+def expected_active_count() -> int:
+    """CSV-derived active-event count for today — never a hardcoded literal."""
+    return len(filter_active_hackathons(load_hackathons()))
 
 # Single module-scoped client that triggers the full lifespan (startup).
 # Using `with TestClient(app)` ensures __aenter__ fires, which runs the
@@ -48,7 +54,9 @@ class TestHealthEndpoint:
 
     def test_active_hackathons_count(self, client):
         body = client.get("/health").json()
-        assert body["active_hackathons"] == 33
+        assert body["active_hackathons"] == expected_active_count()
+        assert body["active_hackathons"] > 0
+        assert body["active_hackathons"] < body["total_hackathons"]
 
     def test_total_developers(self, client):
         body = client.get("/health").json()
@@ -211,8 +219,11 @@ class TestHackathonsEndpoint:
     def test_active_only_filter(self, client):
         all_body    = client.get("/hackathons").json()
         active_body = client.get("/hackathons?active_only=true").json()
+        assert active_body["count"] == expected_active_count()
         assert active_body["count"] < all_body["count"]
-        assert active_body["count"] == 33
+        assert active_body["count"] == all_body["count"] - sum(
+            1 for h in all_body["data"] if not h["is_active"]
+        )
 
     def test_active_only_all_active(self, client):
         from datetime import datetime
@@ -351,7 +362,9 @@ class TestScoresEndpoint:
 
     def test_all_active_hackathons_scored(self, client):
         body = client.get("/scores/1").json()
-        assert len(body["scores"]) == 33
+        assert len(body["scores"]) == expected_active_count()
+        health_active = client.get("/health").json()["active_hackathons"]
+        assert len(body["scores"]) == health_active
 
     def test_scores_sorted(self, client):
         body   = client.get("/scores/1").json()
@@ -457,3 +470,60 @@ class TestAddHackathonEndpoint:
         bad = {**NEW_EVENT_PAYLOAD, "hackathon_id": -5}
         r = client.post("/hackathons", json=bad)
         assert r.status_code == 422
+
+
+class TestAddedHackathonTemporaryLifecycle:
+    """
+    Documents the deliberate temporary semantics of POST /hackathons:
+    additions live only in the current API process's in-memory state and
+    disappear once a fresh application instance is created.
+    """
+
+    def test_added_event_declares_itself_not_persisted(self, client):
+        payload = {**NEW_EVENT_PAYLOAD, "hackathon_id": 991}
+        body = client.post("/hackathons", json=payload).json()
+        assert body["persisted"] is False
+        assert "not persisted" in body["message"]
+        assert "lost on restart" in body["message"]
+        assert body["hackathon_id"] == 991
+
+    def test_added_event_visible_within_current_process(self, client):
+        r = client.get(f"/hackathons/{NEW_EVENT_PAYLOAD['hackathon_id']}")
+        assert r.status_code == 200
+
+    def test_added_event_recommendable_within_current_process(self, client):
+        payload = {
+            "developer_profile": {
+                "technical_skills":      "Rust, WebAssembly",
+                "experience_level":      "Advanced",
+            },
+            "top_k": 20,
+        }
+        ids = [
+            rec["hackathon_id"]
+            for rec in client.post("/recommendations", json=payload).json()["recommendations"]
+        ]
+        assert NEW_EVENT_PAYLOAD["hackathon_id"] in ids
+
+    def test_added_event_absent_after_fresh_instance(self, client):
+        with TestClient(app) as fresh:
+            total = fresh.get("/hackathons").json()["count"]
+            assert total == 46, (
+                "A fresh application instance must reload exactly the CSV "
+                "catalogue (46 synthetic events) — runtime additions must "
+                "not persist"
+            )
+            r = fresh.get(f"/hackathons/{NEW_EVENT_PAYLOAD['hackathon_id']}")
+            assert r.status_code == 404
+            payload = {
+                "developer_profile": {
+                    "technical_skills":      "Rust, WebAssembly",
+                    "experience_level":      "Advanced",
+                },
+                "top_k": 20,
+            }
+            ids = [
+                rec["hackathon_id"]
+                for rec in fresh.post("/recommendations", json=payload).json()["recommendations"]
+            ]
+            assert NEW_EVENT_PAYLOAD["hackathon_id"] not in ids

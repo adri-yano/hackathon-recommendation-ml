@@ -344,15 +344,24 @@ def compare_configurations(recommender, configs, test_profiles) -> pd.DataFrame
 - Explanation visualization
 - Similarity score display
 - Configuration experimentation
+- Session-state consistency: results always recomputed for the current
+  profile and current sidebar configuration (profile/config signatures);
+  switching profile source clears stored results; comparisons always use
+  the live primary profile and current engine settings
 
 ### Application: `app/api.py`
 
 **Endpoints:**
 ```python
-GET  /health                    # Health check
-POST /recommendations           # Generate recommendations
-GET  /hackathons                # List all hackathons
-GET  /hackathons/{id}           # Get specific hackathon
+GET  /health                     # Health check
+POST /recommendations            # Generate recommendations
+GET  /hackathons                 # List all hackathons (filters)
+POST /hackathons                 # Add a hackathon (temporary, process-local;
+                                 #  lost on restart; not shared with Streamlit)
+GET  /hackathons/{id}            # Get specific hackathon (+ TF-IDF terms)
+GET  /developers                 # List developers (paginated)
+GET  /developers/{id}            # Developer profile + recommendations
+GET  /scores/{developer_id}      # Full ranked score table
 ```
 
 **Request Schema:**
@@ -403,26 +412,40 @@ GET  /hackathons/{id}           # Get specific hackathon
 
 ## 6. Evaluation Methodology
 
-### Evaluation Approach: Judged-Subset Evaluation
+### Evaluation Approach: Judged-And-Retrievable Subset, Pinned Snapshot
 
 Metrics are computed only over hackathons that appear in each test profile's
 relevance dictionary.  Unjudged items (IDs absent from the dict) are excluded
-entirely rather than treated as irrelevant.  This avoids penalising the system
-for retrieving unlabelled items that may in fact be relevant — the standard
-approach in information retrieval when annotation coverage is partial.
+entirely rather than treated as irrelevant.  Judged IDs whose deadlines have
+expired relative to the evaluation reference date are additionally removed
+from metric denominators and reported per profile in `excluded_judged_ids`,
+so a relevant-but-expired event can no longer structurally depress
+Recall/NDCG/AP.
 
 The helper `filter_to_judged(ranked_ids, relevance)` in `src/evaluation.py`
-implements this filtering before every metric call.
+implements judged filtering before every metric call, and
+`retrievable_relevance(entry, active_ids)` applies the retrievable restriction
+for both the system and the random baseline.
+
+**Reference date / reproducibility:** evaluation is pinned to
+`DEFAULT_EVAL_REFERENCE_DATE = "2026-12-02"`, overridable through the
+`EVAL_REFERENCE_DATE` environment variable (YYYY-MM-DD).  Every experiment
+configuration is built through `_build_eval_recommender`, so all results are
+reproducible against the identical catalogue snapshot regardless of wall-clock
+drift.  Live services (Streamlit/FastAPI) continue filtering against the real
+current date; only evaluation is pinned.
 
 ### Metrics
 
-**Precision@K** — fraction of the judged top-K that are relevant.
+**Precision@K** — fraction of the judged-and-retrievable top-K that is relevant.
 
-**Recall@K** — fraction of all judged-relevant items found in judged top-K.
+**Recall@K** — fraction of all judged-AND-retrievable relevant items found in
+the judged top-K (expired judged events are excluded from the denominator and
+listed in `excluded_judged_ids`).
 
 **NDCG@K** — ranking quality; penalises relevant items ranked low.  Computed
 on the judged-only ranked list, so rank positions reflect position among judged
-items, not the full 33-hackathon pool.
+items, not the full active pool.
 
 **Average Precision** — area under the precision-recall curve (judged subset).
 
@@ -434,19 +457,23 @@ items, not the full 33-hackathon pool.
 - 1 = Somewhat relevant (partial match)
 - 0 = Not relevant
 
-### Actual Results (judged-subset evaluation, default config, n_trials=200)
+### Actual Results (judged-and-retrievable evaluation, reference date 2026-12-02, default config, n_trials=200)
+
+Snapshot active catalogue: 33 events.  Judged IDs excluded as expired at the
+snapshot: 10 total, of which 9 were graded relevant — these are reported per
+profile via `excluded_judged_ids` and excluded from every denominator.
 
 **System vs Random Baseline @ K=5:**
 
 | Metric         | TF-IDF System | Random Baseline | Improvement |
 |----------------|:-------------:|:---------------:|:-----------:|
-| Precision@5    | 0.867         | 0.683           | +26.9%      |
-| Recall@5       | 0.673         | 0.531           | +26.7%      |
-| NDCG@5         | 0.860         | 0.602           | +42.8%      |
-| Avg Precision  | 0.780         | 0.753           | +3.5%       |
+| Precision@5    | 0.8667        | 0.6323          | +37.1%      |
+| Recall@5       | 0.8770        | 0.6490          | +35.1%      |
+| NDCG@5         | 0.9476        | 0.6293          | +50.6%      |
+| Avg Precision  | 1.0000        | 0.7262          | +37.7%      |
 
-Note: The random baseline also uses judged-subset evaluation, shuffling only
-the judged IDs for each profile.  This makes the comparison fair.
+Note: The random baseline shuffles only the judged-AND-retrievable IDs for
+each profile, so system and baseline share an identical candidate population.
 
 **Per-Profile NDCG@5:**
 
@@ -456,22 +483,51 @@ the judged IDs for each profile.  This makes the comparison fair.
 | TP2     | Advanced JS/React full-stack developer        | 1.000  |
 | TP3     | Advanced blockchain/Web3 developer            | 1.000  |
 | TP4     | Beginner Flutter/mobile developer             | 0.927  |
-| TP5     | Expert DevOps/cloud engineer                  | 0.741  |
-| TP6     | Intermediate data scientist                   | 0.628  |
+| TP5     | Expert DevOps/cloud engineer                  | 1.000  |
+| TP6     | Intermediate data scientist                   | 0.896  |
 
 ### Baseline Comparison
 
-**Random Baseline**: shuffles only the judged IDs for each profile (not the
-full 33-hackathon pool) and averages over 200 trials.
+**Random Baseline**: shuffles only the judged-AND-retrievable IDs for each
+profile and averages over 200 trials.
 
 ### Experiments
 
-1. **Single Feature vs Combined**: skills alone achieves NDCG@5=0.841; default
-   combined config achieves NDCG@5=0.860.
-2. **Weight Sensitivity**: default (0.85/0.15) is optimal; heavier experience
-   weighting (0.5/0.5) drops NDCG@5 to 0.833.
-3. **Vocabulary Size**: range 100–1000 produces equivalent results (0.860–0.874).
-   500 is a reasonable default.
+1. **Single Feature vs Combined**: skills alone achieves NDCG@5=0.929 and
+   interests alone 0.941; the default combined config achieves 0.948, with
+   equal field boosts at 0.946 and experience-only ranking weakest at 0.670.
+2. **Weight Sensitivity**: default (0.85/0.15) and 0.9/0.1 are tied-optimal
+   (NDCG@5=0.948); heavier experience weighting lowers it to 0.923–0.926.
+3. **Vocabulary Size**: 100–200 terms score highest (NDCG@5=0.965);
+   300–1000 cluster at 0.948–0.949, so 500 is a stable default rather than
+   the measured optimum.
+
+### Post-Audit Update (2026-12-29) — gating, signal labels, token exclusion
+
+- **Combined-score gate.** Candidate filtering now applies
+  `min_combined_score` (0.05) to the combined score instead of a raw
+  text-similarity floor.  Previously an Expert-only or Beginner-only profile
+  received zero recommendations because its experience-alignment value
+  (0.15 of the combined score) could never clear a text-similarity threshold.
+- **Signal transparency.** Every recommendation now carries
+  `profile_signal` (`text+experience` | `experience_only` | `no_signal`) and
+  a `recommendation_basis` sentence.  A never-silent fallback returns the
+  best available events with an explicit `notice` when everything scores
+  below the gate, so an empty list is never returned without explanation.
+- **Level/difficulty tokens removed from TF-IDF documents.** Experience
+  alignment is computed separately by `experience_similarity`; embedding the
+  level strings previously caused accidental similarity for `Intermediate`
+  profiles (unknown-skill profiles received confident-looking matches purely
+  from the token "intermediate") and zero text similarity for
+  `Expert`/`Beginner` profiles.  Tokens are now excluded from both document
+  builders, and tests assert level-only documents are empty and unknown-skill
+  profiles score exactly 0.0 text similarity.
+- **Measured effect of token removal (snapshot 2026-12-02, identical
+  judged-and-retrievable protocol):** system P@5 0.8667, R@5 0.8770,
+  NDCG@5 0.9476, AP 1.0000 both before and after the change; random baseline
+  likewise unchanged.  Token removal therefore repairs gating and accidental
+  similarity without altering judged-subset ranking quality — the field
+  boosts dominate relative ordering among judged events.
 
 ---
 
@@ -479,6 +535,15 @@ full 33-hackathon pool) and averages over 200 trials.
 
 `HackathonRecommender.add_hackathon(hackathon_dict)` appends a new event and
 immediately calls `fit()` to rebuild the TF-IDF matrix.
+
+Persistence semantics: additions are **temporary and process-local**. They
+mutate only the in-memory `_hackathons_raw`/active catalogue of the instance
+that performed the addition; nothing is written to `data/hackathons.csv` or any
+database, so a restart reloads exactly the 46 synthetic CSV events and the
+addition disappears. The Streamlit interface constructs its own recommender
+instance and does not automatically receive events added through the FastAPI
+`POST /hackathons` endpoint; the two interfaces share the engine
+implementation, not engine state.
 
 Validations performed:
 - All 10 required fields must be present.

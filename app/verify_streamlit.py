@@ -8,6 +8,11 @@ without launching a browser.  Tests every helper function.
 import sys, os, warnings
 warnings.filterwarnings("ignore")
 
+try:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+except Exception:
+    pass
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 # ── Mock streamlit before importing the app ───────────────────────────────────
@@ -72,7 +77,13 @@ print(f"[PASS] load_data  — {len(devs)} developers, {len(hacks)} hackathons")
 # ── Test 4: get_recommender ───────────────────────────────────────────────────
 rec = app.get_recommender(0.85, 0.15, 4, 3, 2, 1, 500)
 assert rec._is_fitted, "Recommender not fitted"
-assert len(rec.hackathons) == 33, f"Expected 33 active, got {len(rec.hackathons)}"
+from src.preprocessing import filter_active_hackathons
+
+expected_active = len(filter_active_hackathons(hacks))
+assert len(rec.hackathons) == expected_active, (
+    f"Recommender active pool ({len(rec.hackathons)}) must match the "
+    f"CSV-derived active count ({expected_active})"
+)
 print(f"[PASS] get_recommender — fitted on {len(rec.hackathons)} active hackathons")
 
 # ── Test 5: recommend via recommender ─────────────────────────────────────────
@@ -94,7 +105,7 @@ print(f"       Top result: {results[0]['title'][:50]}  "
 
 # ── Test 6: full ranking ──────────────────────────────────────────────────────
 score_df = rec.get_similarity_scores(test_profile)
-assert len(score_df) == 33
+assert len(score_df) == expected_active
 assert "combined_score" in score_df.columns
 print(f"[PASS] get_similarity_scores — {len(score_df)} rows returned")
 
@@ -132,6 +143,120 @@ for r in results:
     assert "title"                      in r
     assert "deadline"                   in r
 print("[PASS] all required result fields present for chart rendering")
+
+# ── Test 11: widget-key regression guard ──────────────────────────────────────
+# Streamlit derives element IDs from label+type when no explicit key is given.
+# Any widget that can mount more than once in one run (custom-profile form is
+# mounted for the main form AND the comparison form) must carry a distinct
+# explicit key, otherwise Streamlit raises StreamlitDuplicateElementId.
+import re as _re
+
+with open(app_path, encoding="utf-8") as fh:
+    ui_src = fh.read()
+
+widget_pat = (
+    r"st\.(?:sidebar\.)?(?:text_input|selectbox|multiselect|slider|"
+    r"number_input|select_slider|radio|button|checkbox|text_area)\("
+)
+src_lines = ui_src.splitlines()
+missing_key = []
+for idx, line in enumerate(src_lines):
+    if _re.search(widget_pat, line):
+        window = "\n".join(src_lines[idx: idx + 10])
+        if "key" not in window:
+            missing_key.append((idx + 1, line.strip()))
+assert not missing_key, (
+    "Interactive Streamlit widgets without an explicit key= "
+    "(duplicate-ID risk): " + str(missing_key)
+)
+print(f"[PASS] every interactive widget declares an explicit key= "
+      f"({len([l for l in src_lines if _re.search(widget_pat, l)])} widget calls checked)")
+
+# Both mount points of the custom-profile form must pass distinct prefixes.
+custom_calls = [
+    l for l in src_lines if "tab_custom_profile(" in l and "def tab_custom_profile" not in l
+]
+assert len(custom_calls) >= 2, "Expected at least two tab_custom_profile call sites"
+prefixes = [
+    _re.search(r'key_prefix="([^"]+)"', "\n".join(src_lines[max(0, i): i + 3])).group(1)
+    for i, l in enumerate(src_lines) if "tab_custom_profile(" in l and "def " not in l
+]
+assert len(set(prefixes)) == len(prefixes) >= 2, (
+    f"tab_custom_profile call sites must use distinct key_prefix values, got {prefixes}"
+)
+print(f"[PASS] custom-profile form mounted with distinct key prefixes: {prefixes}")
+
+# The per-recommendation expander is rendered once per card inside a loop, so
+# its element key must vary with rank.
+assert any(
+    'rec_why_expander_' in l for l in src_lines
+), "Card expander must use a rank-scoped key to avoid duplicate element IDs"
+print("[PASS] per-card explanation expander uses rank-scoped keys")
+
+# ── Test 12: session-state staleness contract ────────────────────────────────
+# Displayed recommendations must always correspond to the currently selected
+# profile and sidebar configuration.
+
+base_profile = {
+    "technical_skills":       "Python, Machine Learning",
+    "interests":               "AI, HealthTech",
+    "experience_level":        "Intermediate",
+    "preferred_technologies":  "TensorFlow",
+    "preferred_categories":    "AI/ML",
+}
+base_cfg = {
+    "top_k": 5, "text_w": 0.85, "exp_w": 0.15,
+    "skills_w": 4, "interests_w": 3, "tech_w": 2, "cats_w": 1, "vocab": 500,
+}
+
+sig = app.profile_signature(base_profile)
+assert app.profile_signature(dict(base_profile)) == sig
+assert app.profile_signature({**base_profile, "name": "Someone Else"}) == sig, (
+    "Display-only fields such as name must not affect result identity"
+)
+edited_profile = {**base_profile, "technical_skills": "Python, Machine Learning, SQL"}
+assert app.profile_signature(edited_profile) != sig
+
+cfg_sig = app.config_signature(base_cfg)
+assert app.config_signature(dict(base_cfg)) == cfg_sig
+assert app.config_signature({**base_cfg, "top_k": 10}) != cfg_sig
+assert app.config_signature({**base_cfg, "vocab": 300}) != cfg_sig
+assert app.config_signature({**base_cfg, "skills_w": 2}) != cfg_sig
+print("[PASS] profile/config signatures detect edits and ignore display-only fields")
+
+session = {
+    "last_profile_sig": sig,
+    "last_config_sig":  cfg_sig,
+    "profile": base_profile,
+    "results": ["placeholder"],
+}
+assert app.results_are_stale(session, base_profile, base_cfg) is False
+assert app.results_are_stale(session, edited_profile, base_cfg) is True
+assert app.results_are_stale(session, base_profile, {**base_cfg, "top_k": 3}) is True
+assert app.results_are_stale({}, base_profile, base_cfg) is True
+print("[PASS] staleness detection covers profile, top_k, weights, boosts, vocab")
+
+app.clear_stored_recommendations(session)
+assert session == {}, "Clearing must remove all cached recommendation state"
+print("[PASS] mode-change clearing removes every stored recommendation key")
+
+for required in (
+    "results_are_stale(st.session_state, profile, cfg)",
+    "clear_stored_recommendations(st.session_state)",
+    "rec.recommend(profile, top_k=cfg[\"top_k\"])",
+    "render_comparison(rec, profile, profile_b, cfg[\"top_k\"])",
+):
+    assert required in ui_src, (
+        f"main() must keep results tied to the current profile/config: missing {required}"
+    )
+assert 'st.session_state["results"]' in ui_src and (
+    'st.session_state.get("results")' not in ui_src
+), "Rendering must consume freshly computed results, not a possibly stale copy"
+assert "active_about" in ui_src, (
+    "About tab must derive the active-hackathon count dynamically instead of "
+    "hardcoding a catalogue size"
+)
+print("[PASS] main() recomputes per current profile/config; About count is dynamic")
 
 print()
 print("=" * 60)

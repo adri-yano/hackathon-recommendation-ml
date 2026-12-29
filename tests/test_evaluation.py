@@ -287,3 +287,77 @@ class TestSystemVsBaseline:
 
 
 import pandas as pd
+
+
+class TestRetrievableJudgmentsAndSnapshot:
+
+    def test_excluded_judged_ids_reported_per_profile(self, recommender):
+        entry = next(e for e in GROUND_TRUTH if e["profile_id"] == "TP6")
+        df = evaluate_recommender(recommender, [entry], [5])
+        assert "excluded_judged_ids" in df.columns
+        active = set(recommender.hackathons["hackathon_id"].tolist())
+        expected_excluded = sorted(
+            hid for hid in entry["relevance"] if hid not in active
+        )
+        assert df.iloc[0]["excluded_judged_ids"] == expected_excluded
+        assert expected_excluded, (
+            "Fixture catalogue should contain at least one expired judged ID"
+        )
+
+    def test_expired_judged_id_leaves_recall_denominator(self, recommender):
+        entry = next(e for e in GROUND_TRUTH if e["profile_id"] == "TP6")
+        active = set(recommender.hackathons["hackathon_id"].tolist())
+        rel = {k: v for k, v in entry["relevance"].items() if k in active}
+        expired_relevant = [
+            hid for hid, v in entry["relevance"].items()
+            if hid not in active and v > 0
+        ]
+        assert expired_relevant, "TP6 must own at least one expired relevant ID"
+
+        ranked = recommender.get_similarity_scores(
+            entry["profile"]
+        )["hackathon_id"].tolist()
+        df = evaluate_recommender(recommender, [entry], [5])
+        assert df.iloc[0]["recall_at_k"] == recall_at_k(ranked, rel, 5)
+
+    def test_random_baseline_uses_retrievable_pool_only(self, recommender):
+        import random as _random
+        _random.seed(42)
+        entry = next(e for e in GROUND_TRUTH if e["profile_id"] == "TP6")
+        active_ids = recommender.hackathons["hackathon_id"].tolist()
+        rb = random_baseline(active_ids, [entry], [5], n_trials=20)
+        mean_recall = rb[rb["k"] == 5]["recall_at_k"].mean()
+        rel_active = sum(
+            1 for hid, v in entry["relevance"].items()
+            if hid in set(active_ids) and v > 0
+        )
+        rel_expired = sum(
+            1 for hid, v in entry["relevance"].items()
+            if hid not in set(active_ids) and v > 0
+        )
+        assert rel_active >= 1 and rel_expired >= 1
+        assert mean_recall < 1.0, (
+            "With one relevant judged event unretrievable, no permutation of "
+            "the retrievable pool can achieve perfect recall"
+        )
+
+    def test_reference_date_resolution_order(self, monkeypatch):
+        from src.evaluation import (
+            get_evaluation_reference_date,
+            DEFAULT_EVAL_REFERENCE_DATE,
+            _build_eval_recommender,
+        )
+        assert get_evaluation_reference_date() == DEFAULT_EVAL_REFERENCE_DATE
+        monkeypatch.setenv("EVAL_REFERENCE_DATE", "2099-01-01")
+        assert get_evaluation_reference_date() == "2099-01-01"
+
+    def test_snapshot_builder_respects_reference_date(self):
+        from src.evaluation import _build_eval_recommender
+        from src.preprocessing import load_hackathons, filter_active_hackathons
+        hacks = load_hackathons()
+
+        past = _build_eval_recommender(reference_date="2000-01-01")
+        assert len(past.hackathons) == len(filter_active_hackathons(hacks, "2000-01-01"))
+
+        with pytest.raises(ValueError, match="No active hackathons"):
+            _build_eval_recommender(reference_date="2099-01-01")

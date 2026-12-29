@@ -83,6 +83,11 @@ DEFAULT_CONFIG = {
 
     # ── Recommendation output ──────────────────────────────────────────────
     "default_top_k":          5,
+    # Primary relevance gate: applied to the combined score, so events whose
+    # value comes from experience alignment alone are not discarded the way
+    # the old text-similarity-only floor discarded them.
+    "min_combined_score":     0.05,
+    # Retained for configuration compatibility; no longer the primary gate.
     "min_similarity_threshold": 0.05,
 }
 
@@ -226,6 +231,9 @@ class HackathonRecommender:
             Each dict contains:
             - hackathon_id
             - title
+            - profile_signal ("text+experience" | "experience_only" | "no_signal")
+            - recommendation_basis (why the ranking is meaningful)
+            - notice (present only on the below-threshold fallback path)
             - similarity_score   (TF-IDF cosine similarity, 0–1)
             - combined_score     (weighted avg with experience alignment)
             - experience_alignment_score
@@ -310,17 +318,43 @@ class HackathonRecommender:
         w_exp  = self.config["experience_weight"]
         combined_scores = w_text * text_sims + w_exp * exp_scores
 
-        # ── Step 6: Filter out very low matches ───────────────────────────
-        threshold = self.config["min_similarity_threshold"]
-        valid_mask = text_sims >= threshold
+        # ── Step 6: Gate on the combined score, and classify the profile's
+        # usable signal so callers can never mistake an experience-only
+        # ranking for a skills match.
+        #
+        # has_text_signal: the profile shared at least one vocabulary term
+        # with the catalogue (some cosine similarity strictly above zero).
+        # experience-only: no shared terms, but a level was supplied, so the
+        # ranking still carries meaning via experience alignment.
+        has_text_signal = bool(np.any(text_sims > 1e-12))
+        exp_level_provided = bool(safe_profile.get("experience_level", "").strip())
+        if has_text_signal:
+            profile_signal = "text+experience"
+            recommendation_basis = (
+                "TF-IDF text similarity plus experience alignment"
+            )
+        elif exp_level_provided:
+            profile_signal = "experience_only"
+            recommendation_basis = (
+                "experience alignment only — no skills, interests, or "
+                "technologies overlapped the catalogue vocabulary"
+            )
+        else:
+            profile_signal = "no_signal"
+            recommendation_basis = (
+                "no usable profile signal; ranking reflects catalogue order"
+            )
+
+        gate = combined_scores >= self.config["min_combined_score"]
 
         # ── Step 7: Rank by combined score ────────────────────────────────
         ranked_indices = np.argsort(combined_scores)[::-1]
 
         # ── Step 8: Build result list ──────────────────────────────────────
         results = []
+        fallback_used = False
         for idx in ranked_indices:
-            if not valid_mask[idx]:
+            if not gate[idx]:
                 continue
             if len(results) >= top_k:
                 break
@@ -333,6 +367,10 @@ class HackathonRecommender:
                 "hackathon_id":   int(hack_row["hackathon_id"]),
                 "title":          hack_row["title"],
                 "rank":           len(results) + 1,
+
+                # Signal transparency
+                "profile_signal":       profile_signal,
+                "recommendation_basis": recommendation_basis,
 
                 # Scores
                 "similarity_score":          round(float(text_sims[idx]),     4),
@@ -358,6 +396,44 @@ class HackathonRecommender:
                                     else hack_row["description"],
             }
             results.append(result)
+
+        # Never return a silently empty list: if every candidate fell below
+        # the combined-score gate, return the best available events ranked by
+        # combined score, each carrying an explicit notice explaining why.
+        if not results and len(ranked_indices) > 0:
+            fallback_used = True
+            for idx in ranked_indices[:top_k]:
+                hack_row = hackathons.iloc[idx]
+                explanation = self._explain(safe_profile, hack_row.to_dict())
+                results.append({
+                    "hackathon_id":   int(hack_row["hackathon_id"]),
+                    "title":          hack_row["title"],
+                    "rank":           len(results) + 1,
+                    "profile_signal":       profile_signal,
+                    "recommendation_basis": recommendation_basis,
+                    "notice": (
+                        "All hackathons scored below the similarity "
+                        "threshold; showing the best available events "
+                        "by combined score."
+                    ),
+                    "similarity_score":          round(float(text_sims[idx]),     4),
+                    "experience_alignment_score":round(float(exp_scores[idx]),    4),
+                    "combined_score":            round(float(combined_scores[idx]),4),
+                    "matching_skills":       explanation["matching_skills"],
+                    "matching_interests":    explanation["matching_interests"],
+                    "matching_technologies": explanation["matching_technologies"],
+                    "experience_match_label":explanation["experience_match_label"],
+                    "match_summary":         explanation["match_summary"],
+                    "difficulty_level": hack_row["difficulty_level"],
+                    "categories":       hack_row["categories"],
+                    "technologies":     hack_row["technologies"],
+                    "location":         hack_row["location"],
+                    "deadline":         hack_row["deadline"],
+                    "eligibility":      hack_row["eligibility"],
+                    "description":      hack_row["description"][:300] + "..."
+                                        if len(hack_row["description"]) > 300
+                                        else hack_row["description"],
+                })
 
         return results
 
@@ -634,6 +710,11 @@ class HackathonRecommender:
                 raise ValueError(
                     f"update_config: field_weights['{fname}'] must be >= 0, got {fval}."
                 )
+        mc = merged.get("min_combined_score", self.config["min_combined_score"])
+        if not (0.0 <= mc <= 1.0):
+            raise ValueError(
+                f"update_config: min_combined_score must be within [0, 1], got {mc}."
+            )
         self.config.update(new_config)
         self._is_fitted = False
         self.fit()

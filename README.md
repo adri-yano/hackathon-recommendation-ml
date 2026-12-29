@@ -74,7 +74,7 @@ hackathon-recommendation-ml/
 │   ├── test_preprocessing.py   # 60 unit tests for preprocessing
 │   ├── test_recommender.py     # 56 unit/integration tests for the engine
 │   ├── test_evaluation.py      # 23 metric correctness tests
-│   └── test_api_endpoints.py   # 58 API endpoint tests
+│   └── test_api_endpoints.py   # 70 API endpoint tests (incl. temporary-add lifecycle)
 │
 ├── ARCHITECTURE.md             # Full technical architecture document
 ├── README.md                   # This file
@@ -102,7 +102,9 @@ The system does not require historical user interaction data. It recommends hack
      required_skills × 4  +  categories × 3  +  technologies × 2  +  title × 2  +  description × 1
 
 2. TF-IDF VECTORIZATION
-   A TfidfVectorizer is fitted on all 33 active hackathon documents.
+   A TfidfVectorizer is fitted on the active hackathon documents only
+(active count is deadline-dependent: 32 as of 2026-12-29; evaluation
+reproducibility pins a 2026-12-02 catalogue snapshot).
    Vocabulary: 500 terms (unigrams + bigrams), max_df=0.85, sublinear_tf=True.
    Each document becomes a sparse 500-dimensional vector.
 
@@ -123,6 +125,18 @@ The system does not require historical user interaction data. It recommends hack
 
 5. COMBINED SCORE
    combined = 0.85 × text_similarity + 0.15 × experience_alignment
+
+Ranking gate: candidates are kept when their combined score clears
+`min_combined_score` (0.05), so experience-only signals are never
+discarded by a text-similarity floor. Every result carries a
+`profile_signal` label (`text+experience`, `experience_only`,
+`no_signal`) plus a `recommendation_basis` sentence, and a
+never-silent fallback returns explained results when everything
+falls below the gate. Experience/difficulty level strings are
+intentionally excluded from TF-IDF documents because level alignment
+is computed separately; including them previously caused accidental
+similarity for `Intermediate` profiles and zero similarity for
+`Expert`/`Beginner` profiles.
 
 6. RANKING
    Hackathons are sorted by combined score. Expired hackathons are
@@ -152,7 +166,7 @@ The system does not require historical user interaction data. It recommends hack
 | preferred_technologies | Comma-separated technologies |
 | preferred_categories | Comma-separated hackathon categories |
 
-### hackathons.csv (46 rows, 33 active)
+### hackathons.csv (46 rows; active count depends on today's date — 32 active / 14 expired as of 2026-12-29; evaluation pins a 2026-12-02 snapshot)
 
 | Column | Description |
 |---|---|
@@ -176,33 +190,50 @@ python data/generate_data.py   # always produces identical output (seed=42)
 
 ## Evaluation Results
 
-Metrics are computed with **judged-subset evaluation**: only hackathon IDs
-present in each test profile's relevance dictionary contribute to the metric.
-Unjudged items are excluded rather than treated as irrelevant.
+Methodology: **judged-and-retrievable evaluation at a pinned snapshot**.
+Only hackathon IDs present in each test profile's manually assigned relevance
+dictionary contribute to the metrics; unjudged items are excluded rather than
+treated as irrelevant, and judged IDs whose deadlines expired before the
+evaluation reference date are additionally removed from metric denominators
+and reported per profile (`excluded_judged_ids`). Evaluation is pinned to the
+reproducible catalogue snapshot **2026-12-02** (33 active events at that
+date), overridable via the `EVAL_REFERENCE_DATE` environment variable; live
+services keep filtering against the real current date. These metrics measure
+ranking quality against human-assigned graded judgments — they are not
+classification accuracy and say nothing about hackathon acceptance or success
+probability.
 
-### System vs Random Baseline @ K=5
+### System vs Random Baseline @ K=5 (reference date 2026-12-02, n_trials=200)
 
 | Metric | TF-IDF System | Random Baseline | Improvement |
 |---|---|---|---|
-| Precision@5 | **0.867** | 0.683 | +26.9% |
-| Recall@5 | **0.673** | 0.531 | +26.7% |
-| NDCG@5 | **0.860** | 0.602 | +42.8% |
-| Avg Precision | **0.780** | 0.753 | +3.5% |
+| Precision@5 | **0.8667** | 0.6323 | +37.1% |
+| Recall@5 | **0.8770** | 0.6490 | +35.1% |
+| NDCG@5 | **0.9476** | 0.6293 | +50.6% |
+| Avg Precision | **1.0000** | 0.7262 | +37.7% |
 
-The random baseline shuffles only the judged IDs for each profile (200 trials).
+Per-profile NDCG@5: TP1 0.862, TP2 1.000, TP3 1.000, TP4 0.927,
+TP5 1.000, TP6 0.896. Judged IDs excluded as expired at the snapshot:
+10 total (9 graded relevant), distributed as TP1 [22], TP2 [18],
+TP4 [9, 20], TP5 [20, 25, 34], TP6 [8, 14, 22].
 
-### Key Experiment Findings
+### Key Experiment Findings (same pinned snapshot)
 
-- **Default combined config (skills×4, interests×3, tech×2, cats×1) is best** (NDCG@5=0.860)
-- **Experience-only ranking is weakest** (NDCG@5=0.605)
-- **Default weights (0.85/0.15 text/experience) are optimal** — heavier experience weighting hurts quality
-- **Vocabulary of 100–1000 terms** produces equivalent results; 500 is a reasonable default
+- **Default combined config (skills×4, interests×3, tech×2, cats×1) performs best** (NDCG@5=0.948), narrowly ahead of equal boosts (0.946); skills alone reaches 0.929 and experience-only ranking is weakest (0.670).
+- **Default weights (0.85/0.15 text/experience) are optimal or tied-optimal** (NDCG@5=0.948 at both 0.9/0.1 and 0.85/0.15); heavier experience weighting lowers it to 0.923–0.926.
+- **Vocabulary plateau**: 100–200 terms score highest (NDCG@5=0.965), 300–1000 cluster at 0.948–0.949; 500 remains a reasonable, stable default rather than the measured optimum.
 
 ---
 
 ## Adding New Hackathons at Runtime
 
-The recommender supports adding new events without restarting:
+The recommender supports adding new events without restarting the current
+process. **Additions are temporary by design:** they live only in the
+process's in-memory recommender state, are never written to
+`data/hackathons.csv` or any database, and therefore disappear when the API
+restarts (a fresh instance reloads exactly the 46 synthetic CSV events).
+Streamlit maintains its own separate recommender instance and does not
+automatically receive events added through the API.
 
 ```python
 from src.recommender import build_recommender
@@ -220,7 +251,8 @@ rec.add_hackathon({
     "location":        "Online (Global)",
     "deadline":        "2027-12-31",
 })
-# TF-IDF is automatically rebuilt — the new event appears in recommendations.
+# TF-IDF is automatically rebuilt — the new event appears in recommendations
+# for the lifetime of this process only (temporary; lost on restart).
 ```
 
 Via the REST API:
@@ -250,7 +282,7 @@ Base URL: `http://localhost:8000`
 | GET | `/health` | Server and recommender status |
 | POST | `/recommendations` | Generate ranked recommendations |
 | GET | `/hackathons` | List all hackathons (filterable) |
-| POST | `/hackathons` | Add a new hackathon to the catalogue |
+| POST | `/hackathons` | Add a hackathon to the in-process catalogue (temporary, not persisted; lost on restart) |
 | GET | `/hackathons/{id}` | Single hackathon + TF-IDF top terms |
 | GET | `/developers` | List developers (paginated) |
 | GET | `/developers/{id}` | Developer profile + their recommendations |
@@ -278,7 +310,7 @@ curl -X POST http://localhost:8000/recommendations \
 ## Tests
 
 ```bash
-# Run all 267 tests
+# Run all 290 tests
 python -m pytest tests/ -v
 
 # Run a specific module
@@ -295,14 +327,14 @@ python -m pytest tests/ --cov=src --cov-report=term-missing
 
 | Module | Tests | What is covered |
 |---|---|---|
-| preprocessing.py | 74 | Loading, cleaning, document construction, filtering, encoding |
-| recommender.py | 51 | Fitting, TF-IDF, similarity, ranking, edge cases, personalisation |
-| evaluation.py | 42 | Metric correctness, judged-subset behaviour, system vs baseline |
-| api.py | 66 | All 8 endpoints (incl. POST /hackathons), validation, errors, filters, pagination |
+| preprocessing.py | 78 | Loading, cleaning, token-free document construction, filtering, encoding |
+| recommender.py | 61 | Fitting, TF-IDF, similarity, combined-score gating, signal labels, ranking, edge cases, personalisation |
+| evaluation.py | 47 | Metric correctness, judged-and-retrievable filtering, snapshot reference date, system vs baseline |
+| api.py | 70 | All 8 endpoints (incl. POST /hackathons), validation, errors, filters, pagination, temporary-add lifecycle incl. fresh-instance disappearance |
 | test_generalization.py | 21 | New profiles, add_hackathon, duplicate/expired handling |
 | test_robustness.py | 13 | Weight validation, column checks, whitespace profiles |
 
-Verified totals (2026-12-02): **267 passed, 0 failed, 1 warning** (a Starlette/httpx deprecation warning from FastAPI's TestClient — third-party, unrelated to project code).
+Verified totals (2026-12-29, final): **290 passed, 0 failed, 1 warning** (a Starlette/httpx deprecation warning from FastAPI's TestClient — third-party, unrelated to project code).
 
 ---
 

@@ -235,7 +235,13 @@ def create_developer_document(profile: dict, weights: Optional[dict] = None) -> 
       - interests             x 3  -> ~30%
       - preferred_technologies x 2 -> ~20%
       - preferred_categories  x 1  -> ~10%
-      - experience_level      x 1  (categorical context)
+
+    Experience level is deliberately NOT embedded as a text token.
+    Level alignment is modelled separately by experience_similarity(),
+    and letting level strings leak into TF-IDF documents produced
+    incidental, asymmetric similarity (an "Intermediate" profile matched
+    event documents merely because both contain the word "intermediate",
+    while "Expert"/"Beginner" had no such counterpart and scored zero).
 
     Parameters
     ----------
@@ -264,14 +270,12 @@ def create_developer_document(profile: dict, weights: Optional[dict] = None) -> 
     interests    = clean_text(str(profile.get("interests",              "")))
     technologies = clean_text(str(profile.get("preferred_technologies", "")))
     categories   = clean_text(str(profile.get("preferred_categories",   "")))
-    exp_level    = clean_text(str(profile.get("experience_level",       "")))
 
     parts = (
         (skills       + " ") * weights["skills"] +
         (interests    + " ") * weights["interests"] +
         (technologies + " ") * weights["technologies"] +
-        (categories   + " ") * weights["categories"] +
-        exp_level
+        (categories   + " ") * weights["categories"]
     )
 
     # Final clean pass to remove any doubled spaces introduced by repetition
@@ -289,7 +293,10 @@ def create_hackathon_document(hackathon: dict) -> str:
       - technologies    × 2
       - title           × 2  (title words are strong signals)
       - description     × 1
-      - difficulty_level× 1
+
+    Difficulty level is deliberately NOT embedded as a text token;
+    difficulty alignment is handled by experience_similarity() instead,
+    so similarity reflects skills/interests/technologies only.
 
     Parameters
     ----------
@@ -306,15 +313,13 @@ def create_hackathon_document(hackathon: dict) -> str:
     technologies = clean_text(str(hackathon.get("technologies",    "")))
     title        = clean_text(str(hackathon.get("title",           "")))
     description  = clean_text(str(hackathon.get("description",     "")))
-    difficulty   = clean_text(str(hackathon.get("difficulty_level","" )))
 
     parts = (
         (skills       + " ") * 4 +
         (categories   + " ") * 3 +
         (technologies + " ") * 2 +
         (title        + " ") * 2 +
-        description   + " " +
-        difficulty
+        description
     )
 
     return re.sub(r"\s+", " ", parts).strip()

@@ -395,3 +395,35 @@ class TestUtilities:
         skills = get_all_skills(developers)
         for expected in ["Python", "React", "Docker"]:
             assert expected in skills, f"Expected '{expected}' in skills"
+
+
+class TestLevelTokensExcludedFromDocuments:
+    """Level strings must not leak into TF-IDF documents (alignment is separate)."""
+
+    def test_developer_document_level_only_is_empty(self):
+        doc = create_developer_document({"experience_level": "Expert"})
+        assert doc == ""
+
+    def test_hackathon_document_difficulty_only_is_empty(self):
+        doc = create_hackathon_document({"difficulty_level": "Professional"})
+        assert doc == ""
+
+    def test_developer_document_omits_level_token(self):
+        doc = create_developer_document({
+            "technical_skills": "Python, SQL",
+            "experience_level": "Expert",
+        })
+        tokens = doc.split()
+        assert "python" in tokens
+        assert "sql" in tokens
+        assert "expert" not in tokens
+
+    def test_hackathon_document_omits_difficulty_token(self):
+        doc = create_hackathon_document({
+            "required_skills": "Docker, Kubernetes",
+            "difficulty_level": "Professional",
+        })
+        tokens = doc.split()
+        assert "docker" in tokens
+        assert "kubernetes" in tokens
+        assert "professional" not in tokens

@@ -13,8 +13,7 @@ no business logic lives here, only UI code.
 import sys
 import os
 
-# ── Path setup ────────────────────────────────────────────────────────────────
-# Allow Streamlit to find src/ regardless of working directory
+
 _APP_DIR  = os.path.dirname(os.path.abspath(__file__))
 _ROOT_DIR = os.path.dirname(_APP_DIR)
 if _ROOT_DIR not in sys.path:
@@ -39,18 +38,16 @@ from src.preprocessing import (
 )
 from src.recommender import build_recommender, DEFAULT_CONFIG
 
-# ── Page config (must be first Streamlit call) ────────────────────────────────
+
 st.set_page_config(
     page_title="Hackathon Recommender",
-    page_icon="🚀",
-    layout="wide",
+        layout="wide",
     initial_sidebar_state="expanded",
 )
 
-# ── Custom CSS ────────────────────────────────────────────────────────────────
+
 st.markdown("""
 <style>
-    /* Score badge */
     .score-badge {
         display: inline-block;
         padding: 4px 10px;
@@ -63,7 +60,7 @@ st.markdown("""
     .score-medium { background:#fff3cd; color:#856404; }
     .score-low    { background:#f8d7da; color:#721c24; }
 
-    /* Recommendation card */
+
     .rec-card {
         border: 1px solid #dee2e6;
         border-radius: 8px;
@@ -90,7 +87,7 @@ st.markdown("""
     .tag-blue   { background:#cce5ff; color:#004085; }
     .tag-orange { background:#ffeeba; color:#856404; }
 
-    /* Disclaimer box */
+
     .disclaimer {
         background: #fff8e1;
         border-left: 4px solid #ffc107;
@@ -101,7 +98,7 @@ st.markdown("""
         margin-bottom: 12px;
     }
 
-    /* Section header */
+
     .section-header {
         font-size: 1.1rem;
         font-weight: 600;
@@ -113,8 +110,6 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
-
-# ── Cached data loading ───────────────────────────────────────────────────────
 
 @st.cache_data
 def load_data():
@@ -144,7 +139,49 @@ def get_recommender(text_w, exp_w, skills_w, interests_w, tech_w, cats_w, vocab)
     return build_recommender(config=cfg)
 
 
-# ── Score helpers ─────────────────────────────────────────────────────────────
+PROFILE_FIELDS = (
+    "technical_skills",
+    "interests",
+    "experience_level",
+    "preferred_technologies",
+    "preferred_categories",
+)
+
+CONFIG_FIELDS = (
+    "top_k",
+    "text_w",
+    "exp_w",
+    "skills_w",
+    "interests_w",
+    "tech_w",
+    "cats_w",
+    "vocab",
+)
+
+
+def profile_signature(profile: dict) -> tuple:
+    """Identity of the recommendation-relevant profile content."""
+    return tuple(str(profile.get(field, "")).strip() for field in PROFILE_FIELDS)
+
+
+def config_signature(cfg: dict) -> tuple:
+    """Identity of the sidebar settings that affect recommendation output."""
+    return tuple(cfg[field] for field in CONFIG_FIELDS)
+
+
+def results_are_stale(session: dict, profile: dict, cfg: dict) -> bool:
+    """True when stored results were produced under a different profile/config."""
+    return (
+        session.get("last_profile_sig") != profile_signature(profile)
+        or session.get("last_config_sig") != config_signature(cfg)
+    )
+
+
+def clear_stored_recommendations(session: dict) -> None:
+    """Drop cached recommendation state (used when the profile source changes)."""
+    for key in ("profile", "results", "last_profile_sig", "last_config_sig"):
+        session.pop(key, None)
+
 
 def score_color(score: float) -> str:
     if score >= 0.55:
@@ -198,8 +235,6 @@ def render_tags(items: list, css_class: str = "tag"):
     return " ".join(f'<span class="{css_class}">{t}</span>' for t in items)
 
 
-# ── Sidebar ───────────────────────────────────────────────────────────────────
-
 def build_sidebar(developers: pd.DataFrame) -> dict:
     """
     Render the sidebar and return the user's configuration choices.
@@ -208,17 +243,18 @@ def build_sidebar(developers: pd.DataFrame) -> dict:
     -------
     dict with keys: mode, top_k, weight config, profile data
     """
-    st.sidebar.markdown("## ⚙️ Settings")
+    st.sidebar.markdown("## :material/tune: Settings")
 
-    # ── Top-K ─────────────────────────────────────────────────────────────
+
     top_k = st.sidebar.slider(
         "Number of recommendations",
         min_value=1, max_value=15, value=5, step=1,
         help="How many hackathons to recommend.",
+        key="sb_top_k",
     )
 
     st.sidebar.markdown("---")
-    st.sidebar.markdown("### 🔧 Algorithm Weights")
+    st.sidebar.markdown("### :material/psychology: Algorithm Configuration")
     st.sidebar.markdown(
         "<small>These control how much each signal contributes to the "
         "combined score. Experiment to see how results change.</small>",
@@ -229,6 +265,7 @@ def build_sidebar(developers: pd.DataFrame) -> dict:
         "Text similarity weight",
         0.0, 1.0, 0.85, 0.05,
         help="Weight of TF-IDF cosine similarity in the combined score.",
+        key="sb_text_weight",
     )
     exp_w = round(1.0 - text_w, 2)
     st.sidebar.markdown(
@@ -242,19 +279,20 @@ def build_sidebar(developers: pd.DataFrame) -> dict:
         "<small>Higher = that field influences TF-IDF more.</small>",
         unsafe_allow_html=True,
     )
-    skills_w    = st.sidebar.number_input("Skills",       1, 8, 4)
-    interests_w = st.sidebar.number_input("Interests",    0, 8, 3)
-    tech_w      = st.sidebar.number_input("Technologies", 0, 8, 2)
-    cats_w      = st.sidebar.number_input("Categories",   0, 8, 1)
+    skills_w    = st.sidebar.number_input("Skills",       1, 8, 4, key="sb_boost_skills")
+    interests_w = st.sidebar.number_input("Interests",    0, 8, 3, key="sb_boost_interests")
+    tech_w      = st.sidebar.number_input("Technologies", 0, 8, 2, key="sb_boost_tech")
+    cats_w      = st.sidebar.number_input("Categories",   0, 8, 1, key="sb_boost_cats")
 
     vocab = st.sidebar.select_slider(
         "TF-IDF vocabulary size",
         options=[100, 200, 300, 500, 750, 1000],
         value=500,
+        key="sb_vocab_size",
     )
 
     st.sidebar.markdown("---")
-    st.sidebar.markdown("### ℹ️ About")
+    st.sidebar.markdown("### :material/info: System Information")
     st.sidebar.markdown(
         "**Algorithm:** Content-Based Filtering  \n"
         "**Vectorisation:** TF-IDF  \n"
@@ -275,20 +313,20 @@ def build_sidebar(developers: pd.DataFrame) -> dict:
     }
 
 
-# ── Profile input tabs ────────────────────────────────────────────────────────
-
 def tab_select_profile(developers: pd.DataFrame) -> dict:
     """Let the user pick an existing developer profile."""
     st.markdown("#### Select a developer from the dataset")
 
-    # ── Search / filter ───────────────────────────────────────────────────
+
     col_search, col_filter = st.columns([2, 1])
     with col_search:
-        search = st.text_input("Search by name", placeholder="e.g. Abebe")
+        search = st.text_input("Search by name", placeholder="e.g. Abebe",
+                               key="sel_search_name")
     with col_filter:
         level_filter = st.selectbox(
             "Filter by level",
             ["All", "Beginner", "Intermediate", "Advanced", "Expert"],
+            key="sel_filter_level",
         )
 
     filtered = developers.copy()
@@ -303,16 +341,16 @@ def tab_select_profile(developers: pd.DataFrame) -> dict:
         st.warning("No developers match your search.")
         return {}
 
-    # ── Dropdown ──────────────────────────────────────────────────────────
+
     display_names = [
         f"[{row.developer_id:02d}] {row.name}  —  {row.experience_level}"
         for _, row in filtered.iterrows()
     ]
-    choice = st.selectbox("Developer", display_names)
+    choice = st.selectbox("Developer", display_names, key="sel_developer_choice")
     dev_id = int(choice.split("]")[0].strip("["))
     row    = developers[developers["developer_id"] == dev_id].iloc[0]
 
-    # ── Profile card ──────────────────────────────────────────────────────
+
     st.markdown("##### Profile preview")
     c1, c2 = st.columns(2)
     with c1:
@@ -327,8 +365,19 @@ def tab_select_profile(developers: pd.DataFrame) -> dict:
     return row.to_dict()
 
 
-def tab_custom_profile(developers: pd.DataFrame, hackathons: pd.DataFrame) -> dict:
-    """Let the user build a custom developer profile."""
+def tab_custom_profile(
+    developers: pd.DataFrame,
+    hackathons: pd.DataFrame,
+    key_prefix: str = "main",
+) -> dict:
+    """Let the user build a custom developer profile.
+
+    Every widget receives an explicit, prefix-scoped `key` so that this form
+    can safely be mounted more than once in the same script run (main form
+    and the profile-comparison form). Without distinct keys, Streamlit derives
+    identical automatic element IDs for both mounts and raises
+    StreamlitDuplicateElementId on the next interaction.
+    """
     st.markdown("#### Build a custom profile")
 
     all_skills = get_all_skills(developers)
@@ -343,11 +392,13 @@ def tab_custom_profile(developers: pd.DataFrame, hackathons: pd.DataFrame) -> di
     col1, col2 = st.columns(2)
 
     with col1:
-        name = st.text_input("Name (optional)", placeholder="Your name")
+        name = st.text_input("Name (optional)", placeholder="Your name",
+                             key=f"{key_prefix}_name")
         exp_level = st.selectbox(
             "Experience level",
             ["Beginner", "Intermediate", "Advanced", "Expert"],
             index=1,
+            key=f"{key_prefix}_experience_level",
         )
         selected_skills = st.multiselect(
             "Technical skills",
@@ -355,10 +406,12 @@ def tab_custom_profile(developers: pd.DataFrame, hackathons: pd.DataFrame) -> di
             default=["Python", "Machine Learning"]
                     if "Python" in all_skills else all_skills[:2],
             help="Select all skills you have.",
+            key=f"{key_prefix}_skills",
         )
         custom_skills = st.text_input(
             "Or type skills not in the list (comma-separated)",
             placeholder="e.g. Rust, WebAssembly",
+            key=f"{key_prefix}_skills_freetext",
         )
 
     with col2:
@@ -371,21 +424,24 @@ def tab_custom_profile(developers: pd.DataFrame, hackathons: pd.DataFrame) -> di
                 if i.strip()
             )),
             default=["Artificial Intelligence", "Social Impact"],
+            key=f"{key_prefix}_interests",
         )
         selected_tech = st.multiselect(
             "Preferred technologies",
             options=all_tech,
             default=["TensorFlow", "Pandas"]
                     if "TensorFlow" in all_tech else all_tech[:2],
+            key=f"{key_prefix}_preferred_tech",
         )
         selected_cats = st.multiselect(
             "Preferred categories",
             options=all_cats,
             default=["AI/ML", "HealthTech"]
                     if "AI/ML" in all_cats else all_cats[:2],
+            key=f"{key_prefix}_preferred_categories",
         )
 
-    # Merge multiselect and free-text skills
+
     all_chosen_skills = list(selected_skills)
     if custom_skills.strip():
         all_chosen_skills += [s.strip() for s in custom_skills.split(",") if s.strip()]
@@ -404,13 +460,11 @@ def tab_custom_profile(developers: pd.DataFrame, hackathons: pd.DataFrame) -> di
     return profile
 
 
-# ── Recommendation rendering ──────────────────────────────────────────────────
-
 def render_disclaimer():
     st.markdown(
         """
         <div class="disclaimer">
-        ⚠️ <strong>Score interpretation:</strong> Similarity scores (0–1) measure
+        <strong>Score interpretation:</strong> Similarity scores (0–1) measure
         <em>feature overlap</em> between your profile and a hackathon's description.
         A high score means your skills, interests, and technologies align well —
         it does <strong>not</strong> predict acceptance, success, or any real-world outcome.
@@ -426,7 +480,7 @@ def render_recommendation_card(r: dict, rank: int):
     css   = score_color(score)
     label = score_label(score)
 
-    # Deadline colouring
+
     today = datetime.now().strftime("%Y-%m-%d")
     days_left = (
         datetime.strptime(r["deadline"], "%Y-%m-%d") - datetime.now()
@@ -434,15 +488,15 @@ def render_recommendation_card(r: dict, rank: int):
     if days_left <= 14:
         deadline_html = (
             f'<span style="color:#dc3545;font-weight:600;">'
-            f'⚠️ {r["deadline"]} ({days_left}d left)</span>'
+            f'{r["deadline"]} ({days_left}d left)</span>'
         )
     elif days_left <= 60:
         deadline_html = (
             f'<span style="color:#856404;">'
-            f'📅 {r["deadline"]} ({days_left}d left)</span>'
+            f'{r["deadline"]} ({days_left}d left)</span>'
         )
     else:
-        deadline_html = f'<span style="color:#155724;">📅 {r["deadline"]}</span>'
+        deadline_html = f'<span style="color:#155724;">{r["deadline"]}</span>'
 
     with st.container():
         st.markdown(f"#### #{rank} &nbsp; {r['title']}")
@@ -462,14 +516,16 @@ def render_recommendation_card(r: dict, rank: int):
 
         with col_meta:
             st.markdown(
-                f"📍 {r['location']}  \n"
+                f"{r['location']}  \n"
                 f"{deadline_html}  \n"
-                f"👥 {r['eligibility']}",
+                f"{r['eligibility']}",
                 unsafe_allow_html=True,
             )
 
-        # Match explanation
-        with st.expander("🔍 Why was this recommended?", expanded=(rank == 1)):
+
+        with st.expander("Why was this recommended?",
+                         expanded=(rank == 1),
+                         key=f"rec_why_expander_{rank}"):
             ec1, ec2, ec3 = st.columns(3)
             with ec1:
                 st.markdown("**Matching skills**")
@@ -491,7 +547,7 @@ def render_recommendation_card(r: dict, rank: int):
                 )
             st.markdown(
                 f"<div style='margin-top:8px;font-size:0.85rem;color:#555;'>"
-                f"🎯 {r['experience_match_label']}</div>",
+                f"{r['experience_match_label']}</div>",
                 unsafe_allow_html=True,
             )
             st.caption(r["description"])
@@ -505,8 +561,6 @@ def render_recommendation_card(r: dict, rank: int):
         )
         st.markdown("---")
 
-
-# ── Score visualisation ───────────────────────────────────────────────────────
 
 def render_score_chart(results: list):
     """Bar chart of combined scores for all recommendations."""
@@ -524,14 +578,14 @@ def render_score_chart(results: list):
     fig, ax = plt.subplots(figsize=(9, max(3, len(results) * 0.55)))
     y_pos = np.arange(len(results))
 
-    # Stacked horizontal bars
+
     bars_sim = ax.barh(y_pos, sim_scores,  label="Text similarity",
                        color="#4A90D9", height=0.5)
     bars_exp = ax.barh(y_pos, exp_scores,  left=sim_scores,
                        label="Exp alignment (stacked)",
                        color="#A8D5A2", height=0.5, alpha=0.7)
 
-    # Combined score as a marker line
+
     for i, cs in enumerate(comb_scores):
         ax.plot([cs, cs], [i - 0.3, i + 0.3], color="#E05C5C",
                 linewidth=2.5, label="Combined score" if i == 0 else "")
@@ -569,7 +623,7 @@ def render_full_ranking_table(recommender, profile: dict):
 
     today = datetime.now().strftime("%Y-%m-%d")
     score_df["Status"] = score_df["deadline"].apply(
-        lambda d: "✅ Active" if d >= today else "❌ Expired"
+        lambda d: "Active" if d >= today else "Expired"
     )
 
     st.dataframe(
@@ -580,11 +634,9 @@ def render_full_ranking_table(recommender, profile: dict):
     )
 
 
-# ── Comparison view ───────────────────────────────────────────────────────────
-
 def render_comparison(recommender, profile_a: dict, profile_b: dict, top_k: int):
     """Side-by-side comparison of two profile configurations."""
-    st.markdown("### 🔄 Profile Comparison")
+    st.markdown("### Profile Comparison")
     st.markdown(
         "Change a setting on either side and see how recommendations differ."
     )
@@ -610,7 +662,7 @@ def render_comparison(recommender, profile_a: dict, profile_b: dict, top_k: int)
                 f"Combined: `{r['combined_score']:.3f}`"
             )
 
-    # Highlight differences
+
     titles_a = {r["title"] for r in res_a}
     titles_b = {r["title"] for r in res_b}
     new_in_b   = titles_b - titles_a
@@ -626,11 +678,9 @@ def render_comparison(recommender, profile_a: dict, profile_b: dict, top_k: int)
         st.info("Both profiles returned the same set of hackathons.")
 
 
-# ── EDA tab ──────────────────────────────────────────────────────────────────
-
 def render_eda(developers: pd.DataFrame, hackathons: pd.DataFrame):
     """Dataset overview and exploratory analysis."""
-    st.markdown("### 📊 Dataset Overview")
+    st.markdown("### :material/monitoring: Dataset Overview")
 
     col1, col2, col3, col4 = st.columns(4)
     col1.metric("Developers",    len(developers))
@@ -642,7 +692,7 @@ def render_eda(developers: pd.DataFrame, hackathons: pd.DataFrame):
 
     st.markdown("---")
 
-    # ── Charts ────────────────────────────────────────────────────────────
+
     chart_col1, chart_col2 = st.columns(2)
 
     with chart_col1:
@@ -698,7 +748,7 @@ def render_eda(developers: pd.DataFrame, hackathons: pd.DataFrame):
         st.pyplot(fig)
         plt.close(fig)
 
-    # ── Top skills ────────────────────────────────────────────────────────
+
     st.markdown("#### Top 15 skills across all developers")
     from collections import Counter
     flat = [
@@ -721,26 +771,21 @@ def render_eda(developers: pd.DataFrame, hackathons: pd.DataFrame):
     st.pyplot(fig)
     plt.close(fig)
 
-    # ── Hackathon table ───────────────────────────────────────────────────
+
     st.markdown("#### All hackathons")
     display_hacks = hackathons[["hackathon_id", "title", "difficulty_level",
                                  "location", "deadline", "eligibility"]].copy()
     display_hacks["Status"] = display_hacks["deadline"].apply(
-        lambda d: "✅ Active" if d >= today else "❌ Expired"
+        lambda d: "Active" if d >= today else "Expired"
     )
     st.dataframe(display_hacks, use_container_width=True, height=380)
 
-
-# ── Main app ──────────────────────────────────────────────────────────────────
-
 def main():
-    # ── Header ────────────────────────────────────────────────────────────
-    st.markdown(
-        """
+    st.markdown(   """
         <div style="background:linear-gradient(135deg,#1a1a2e 0%,#16213e 50%,#0f3460 100%);
                     padding:28px 32px;border-radius:10px;margin-bottom:20px;">
           <h1 style="color:#e0e0e0;margin:0;font-size:1.9rem;">
-            🚀 Hackathon Recommendation System
+            Hackathon Recommendation System
           </h1>
           <p style="color:#a0aec0;margin:6px 0 0 0;font-size:0.95rem;">
             Personalized hackathon discovery using TF-IDF and cosine similarity &nbsp;|&nbsp;
@@ -751,14 +796,14 @@ def main():
         unsafe_allow_html=True,
     )
 
-    # ── Load data ──────────────────────────────────────────────────────────
+
     with st.spinner("Loading data …"):
         developers, hackathons = load_data()
 
-    # ── Sidebar ────────────────────────────────────────────────────────────
+
     cfg = build_sidebar(developers)
 
-    # ── Build recommender ──────────────────────────────────────────────────
+
     with st.spinner("Preparing recommendation engine …"):
         rec = get_recommender(
             cfg["text_w"], cfg["exp_w"],
@@ -767,27 +812,34 @@ def main():
             cfg["vocab"],
         )
 
-    # ── Main tabs ──────────────────────────────────────────────────────────
-    tab_recommend, tab_explore, tab_about = st.tabs([
-        "🎯 Get Recommendations",
-        "📊 Explore Dataset",
-        "📖 About the System",
-    ])
 
-    # TAB 1 — RECOMMENDATIONS
+    tab_recommend, tab_explore, tab_about = st.tabs([
+    ":material/auto_awesome: Discover Hackathons",
+    ":material/analytics: Explore Dataset",
+    ":material/info: About",
+])
+
+
     with tab_recommend:
 
-        # Profile input mode
+
         mode = st.radio(
             "Profile source",
             ["Select existing developer", "Build custom profile"],
             horizontal=True,
+            key="ui_profile_source",
         )
+
+
+        if st.session_state.get("prev_mode") != mode:
+            clear_stored_recommendations(st.session_state)
+            st.session_state["prev_mode"] = mode
 
         if mode == "Select existing developer":
             profile = tab_select_profile(developers)
         else:
-            profile = tab_custom_profile(developers, hackathons)
+            profile = tab_custom_profile(developers, hackathons,
+                                          key_prefix="main")
 
         st.markdown("---")
 
@@ -795,22 +847,33 @@ def main():
             st.info("Choose a developer profile above to generate recommendations.")
             return
 
-        # Generate recommendations
-        if st.button("🔍 Generate Recommendations", type="primary",
-                     use_container_width=True):
-            st.session_state["profile"]  = profile
-            st.session_state["results"]  = rec.recommend(
-                profile, top_k=cfg["top_k"]
-            )
 
-        # Display results
-        if "results" in st.session_state and st.session_state.get("results"):
-            results = st.session_state["results"]
-            profile = st.session_state.get("profile", profile)
+        if st.button(
+    ":material/auto_awesome: Generate Recommendations",
+    type="primary",
+    use_container_width=True,
+    key="ui_generate_button"
+):
+            pass
 
+
+        was_stale = results_are_stale(st.session_state, profile, cfg)
+        results = rec.recommend(profile, top_k=cfg["top_k"])
+        st.session_state["profile"]        = profile
+        st.session_state["results"]        = results
+        st.session_state["last_profile_sig"] = profile_signature(profile)
+        st.session_state["last_config_sig"]  = config_signature(cfg)
+
+        if results:
             render_disclaimer()
 
-            # ── Summary metrics ───────────────────────────────────────────
+            if was_stale:
+                st.caption(
+                    "Recommendations refreshed to match your current profile "
+                    "and sidebar settings."
+                )
+
+
             m1, m2, m3, m4 = st.columns(4)
             m1.metric("Recommendations",    len(results))
             m2.metric("Top combined score", f"{results[0]['combined_score']:.3f}")
@@ -818,36 +881,40 @@ def main():
             avg_sim = sum(r["similarity_score"] for r in results) / len(results)
             m4.metric("Avg similarity",     f"{avg_sim:.3f}")
 
-            # ── Score chart ───────────────────────────────────────────────
-            with st.expander("📈 Score visualisation", expanded=True):
+
+            with st.expander("Score Visualisation", expanded=True):
                 render_score_chart(results)
 
-            # ── Recommendation cards ──────────────────────────────────────
+
             st.markdown("### Ranked Recommendations")
             for r in results:
                 render_recommendation_card(r, r["rank"])
 
-            # ── Full ranking table ────────────────────────────────────────
-            with st.expander("📋 Full ranking (all active hackathons)"):
+
+            with st.expander("Full Ranking (All Active Hackathons)"):
                 render_full_ranking_table(rec, profile)
 
-            # ── Comparison ────────────────────────────────────────────────
-            with st.expander("🔄 Compare profiles side-by-side"):
+
+            with st.expander("Compare Profiles Side by Side"):
                 st.markdown(
                     "Build a second profile to compare results. "
                     "Useful for seeing how adding a skill changes recommendations."
                 )
-                profile_b = tab_custom_profile(developers, hackathons)
-                if st.button("Compare →"):
+                profile_b = tab_custom_profile(developers, hackathons,
+                                                key_prefix="cmp")
+                if st.button("Compare →", key="ui_compare_button"):
                     render_comparison(rec, profile, profile_b, cfg["top_k"])
 
-    # TAB 2 — EXPLORE DATASET
+
     with tab_explore:
         render_eda(developers, hackathons)
 
-    # TAB 3 — ABOUT
+
     with tab_about:
-        st.markdown("""
+        active_about = int(
+            (hackathons["deadline"] >= datetime.now().strftime("%Y-%m-%d")).sum()
+        )
+        st.markdown(f"""
 ## About This System
 
 ### What it does
@@ -860,8 +927,12 @@ and preferred technologies using **Content-Based Filtering**.
 ```
 1. Each hackathon is converted into a text document combining its
    required_skills, categories, technologies, title, and description.
+   Level and difficulty strings are intentionally excluded because
+   experience alignment is computed separately.
 
-2. A TF-IDF vectoriser is fitted on all 33 active hackathon documents.
+2. A TF-IDF vectoriser is fitted on the active hackathon documents only
+   ({active_about} active today; the active count changes as deadlines
+   pass, and evaluation pins a reproducible 2026-12-02 catalogue snapshot).
    TF-IDF assigns higher weights to terms that are distinctive to a
    specific hackathon (e.g. "solidity" appears in few hackathons, so
    it gets a high IDF weight).
@@ -877,7 +948,11 @@ and preferred technologies using **Content-Based Filtering**.
    level matches the hackathon's difficulty.
 
 6. Final combined score = 0.85 × text_similarity + 0.15 × experience_alignment
-   (configurable via the sidebar).
+   (configurable via the sidebar). Candidates are kept when their
+   combined score clears the relevance gate, so experience-only profiles
+   still receive explained rankings instead of zero results. Each result
+   also reports its profile signal (text+experience, experience_only, or
+   no_signal) and why the ranking is meaningful.
 
 7. Hackathons are ranked by combined score.  Top-K are returned.
 ```
